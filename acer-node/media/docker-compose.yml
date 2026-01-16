@@ -1,0 +1,102 @@
+services:
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    ports:
+      - "8085:8085"
+      - "6881:6881"
+      - "6881:6881/udp"
+    environment:
+      - PUID=[YOUR_USER_ID]
+      - PGID=[YOUR_GROUP_ID]
+      - TZ=[YOUR_TIMEZONE]
+      - WEBUI_PORT=8085
+      - INSTALL_PACKAGES=curl
+    volumes:
+      - [PATH_TO_CONFIG]/qbit:/config
+      - [PATH_TO_DOWNLOADS]:/downloads
+      - [PATH_TO_SCRIPTS]/notify.sh:/notify.sh
+    restart: unless-stopped
+
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    ports:
+      - "8096:8096"
+    environment:
+      - PUID=[YOUR_USER_ID]
+      - PGID=[YOUR_GROUP_ID]
+      - TZ=[YOUR_TIMEZONE]
+    volumes:
+      - [PATH_TO_CONFIG]/jellyfin:/config
+      - [PATH_TO_DOWNLOADS]:/media
+      - [PATH_TO_BACKUP]/photos:/photos
+    restart: unless-stopped
+
+  syncthing:
+    image: lscr.io/linuxserver/syncthing:latest
+    container_name: syncthing
+    ports:
+      - "8384:8384"
+      - "22000:22000/tcp"
+      - "21027:21027/udp"
+    environment:
+      - PUID=[YOUR_USER_ID]
+      - PGID=[YOUR_GROUP_ID]
+      - TZ=[YOUR_TIMEZONE]
+      - STGUIADDRESS=0.0.0.0:8384
+    volumes:
+      - [PATH_TO_CONFIG]/syncthing:/config
+      - [PATH_TO_BACKUP]/photos:/photos
+    restart: unless-stopped
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    ports:
+      - "7878:7878"
+    environment:
+      - PUID=[YOUR_USER_ID]
+      - PGID=[YOUR_GROUP_ID]
+      - TZ=[YOUR_TIMEZONE]
+    volumes:
+      - [PATH_TO_CONFIG]/radarr:/config
+      - [PATH_TO_DOWNLOADS]:/movies
+    deploy:
+      resources:
+        limits:
+          memory: 200M
+    restart: unless-stopped
+
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    ports:
+      - "6767:6767"
+    environment:
+      - PUID=[YOUR_USER_ID]
+      - PGID=[YOUR_GROUP_ID]
+      - TZ=[YOUR_TIMEZONE]
+    volumes:
+      - [PATH_TO_CONFIG]/bazarr:/config
+      - [PATH_TO_DOWNLOADS]:/movies
+    deploy:
+      resources:
+        limits:
+          memory: 200M
+    restart: unless-stopped
+
+  samba:
+    image: dperson/samba
+    container_name: samba_server
+    restart: unless-stopped
+    ports:
+      - "139:139"
+      - "445:445"
+    volumes:
+      - [PATH_TO_INTERNAL_STORAGE]:/mnt/internal
+      - [PATH_TO_EXTERNAL_STORAGE]:/mnt/external
+    command: >
+      -s "Movies-Fast; /mnt/internal; yes; no; yes; all; none; all"
+      -s "Photos-Backup; /mnt/external; yes; no; yes; all; none; all"
+      -p

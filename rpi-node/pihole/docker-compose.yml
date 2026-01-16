@@ -1,0 +1,20 @@
+services:
+  pihole:
+    container_name: pihole_dns
+    image: pihole/pihole:latest
+    ports:
+      - "53:53/tcp"
+      - "53:53/udp"
+      # Web interface exposed on 8080 to avoid conflict with the dashboard (port 80)
+      - "8080:80/tcp"
+    environment:
+      - TZ=[YOUR_TIMEZONE]
+      # Admin interface password - replace with a secure string
+      - WEBPASSWORD=[YOUR_SECURE_PASSWORD]
+      # Local IPv4 address of the host machine
+      - FTLCONF_LOCAL_IPV4=[YOUR_SERVER_IP]
+    volumes:
+      - './etc-pihole:/etc/pihole'
+      - './etc-dnsmasq.d:/etc/dnsmasq.d'
+    # Recommended to ensure DNS is always available
+    restart: unless-stopped

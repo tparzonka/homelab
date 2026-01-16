@@ -1,0 +1,15 @@
+services:
+  homer:
+    image: b4bz/homer:latest
+    container_name: homer_dashboard
+    restart: unless-stopped
+    # Running on port 80 for easy access as the main entry point to the homelab
+    ports:
+      - "80:8080"
+    volumes:
+      # Dashboard configuration, icons, and service links
+      - ./assets:/www/assets
+    environment:
+      - TZ=[YOUR_TIMEZONE]
+      - PUID=[YOUR_USER_ID]
+      - PGID=[YOUR_GROUP_ID]

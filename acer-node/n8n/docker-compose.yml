@@ -1,0 +1,20 @@
+services:
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n_automation_hub
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - TZ=[YOUR_TIMEZONE]
+      # Sensitive: Unique key used to encrypt credentials in n8n database
+      - N8N_ENCRYPTION_KEY=[YOUR_SECURE_ENCRYPTION_KEY]
+      # Set to 'true' if using HTTPS/SSL in production
+      - N8N_SECURE_COOKIE=false
+      - N8N_BLOCK_NODES=
+    volumes:
+      - ./data:/home/node/.n8n
+      # Mounting project root for workflow access to local scripts
+      - [PATH_TO_HOMELAB_ROOT]:/home/node/homelab
+      # Mounting SSH keys as read-only for remote execution nodes
+      - [PATH_TO_SSH_KEYS]:/home/node/.ssh:ro
