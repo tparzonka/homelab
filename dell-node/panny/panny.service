@@ -1,0 +1,26 @@
+[Unit]
+Description=Gra „Panny młode w wannie”
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tomek
+Group=tomek
+WorkingDirectory=/home/tomek/panny/serwer
+EnvironmentFile=/home/tomek/panny/.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node src/serwer.js
+Restart=on-failure
+RestartSec=5
+
+# Utwardzenie: kod tylko do odczytu, zapis wyłącznie do katalogu z bazą gry
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/tomek/panny/dane-lokalne
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target

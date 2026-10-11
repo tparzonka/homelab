@@ -24,10 +24,43 @@
 | systemd | **statusbot** | Telegram bot: `/status /temp /cpu /ram /dyski /gpu /docker /alerty /gra` + threshold alerts |
 | systemd | **luna-kiosk** | Amazon Luna cloud gaming on the TV (sway + Chrome kiosk) |
 | systemd | **game-mode** | PS4 controller connected ⇒ all torrents paused |
+| systemd | **panny** | *„Panny młode w wannie”*: browser detective game with Claude-powered characters (Node.js, SQLite), published to the tailnet via Tailscale Serve |
+| system | **Tailscale** | WireGuard mesh VPN: remote access from phones and HTTPS for the game |
+| system | **fail2ban** | brute-force protection for SSH |
 
 ### 2. `vps-finland` (External watchdog, Helsinki)
 **Hardware:** Mikr.us VPS (Alpine Linux, ultra-low RAM)
 A **Dead Man's Switch**: the Dell checks in over SSH every 5 minutes; if the check-ins stop for more than 10 minutes (power or internet outage at home), the VPS sends a Telegram alarm, then repeats it once an hour instead of every 5 minutes.
+
+---
+
+## 📡 Communication & Control Plane
+
+The homelab has no dashboard to babysit. Information arrives on your phone, and changes go through AI-assisted automation.
+
+### Telegram: the single notification channel
+One bot is the message bus for the whole infrastructure:
+
+| Event | Source | Example |
+|---|---|---|
+| **On-demand status** | `statusbot` (Dell) | `/status`, `/temp`, `/ram`, `/dyski`, `/docker`, `/gra` |
+| **Hardware/service alerts** | `statusbot` (Dell) | 🚨 CPU ≥ 80 °C, disk ≥ 90 %, low RAM, `/mnt/data` unmounted, container down → ✅ when cleared |
+| **Server down** | watchdog (Finland VPS) | 🚨 *Dell is OFFLINE*: no check-in for 10 min (power/internet outage) |
+| **Download finished** | qBittorrent → `notify.sh` | ✅ *Download finished → <torrent name>* |
+| **Game mode** | `game-mode` (Dell) | 🎮 torrents paused / ⬇️ resumed after N min |
+
+Everything uses outbound HTTPS only: long polling, no webhooks, no open ports. The bot answers only the owner's chat ID.
+
+### Tailscale: private network for devices and the game
+* **WireGuard mesh** between the Dell and the owner's phones (iOS/Android) for remote access from anywhere, with no port forwarding on the router.
+* **Tailscale Serve** publishes the *„Panny młode w wannie”* game at `https://<host>.<tailnet>.ts.net` → `127.0.0.1:8090`, **tailnet-only**. Players on the tailnet get automatic HTTPS (so the PWA installs), and the game is never exposed to the public internet.
+* The game service is sandboxed by systemd (`ProtectSystem=strict`, `ProtectHome=read-only`, `NoNewPrivileges`, `MemoryMax=300M`). Its Anthropic API key lives in an `EnvironmentFile` (`chmod 600`), and API spend is capped with daily per-player question limits.
+
+### Claude Code: AI-operated infrastructure
+* The server is administered from **Claude Code** over key-only SSH (password login disabled, fail2ban on). Deployments, diagnostics and incident fixes run as agentic sessions: Claude reads the logs, proposes a design, gets approval, then implements and verifies.
+* **Persistent operational memory:** known gotchas (the Samba UID bug, the mount race, the 4K@24 Hz HDMI limit, the DS4 SDP record) are recorded so later sessions don't repeat past mistakes.
+* **Multi-project access:** an onboarding document gives other Claude Code projects (e.g. the game) the connection details plus **guardrails**: don't touch Samba bind mounts, `~/.ssh`, Bluetooth or the kiosk; take a backup before compose changes; ask before destructive operations.
+* **Closed loop:** changes made by Claude are visible on Telegram (alerts, game mode), so a person always sees the effect.
 
 ---
 
@@ -88,14 +121,16 @@ A **Dead Man's Switch**: the Dell checks in over SSH every 5 minutes; if the che
 │   │   ├── game-mode.service
 │   │   ├── ds4_cable_pair.py     # DualShock 4 USB cable pairing (link key + SDP record)
 │   │   └── pair_pad.sh           # Classic bluetoothctl pairing (fallback)
-│   └── luna-kiosk/
-│       ├── luna-kiosk            # Chrome kiosk launcher (ChromeOS UA, VAAPI)
-│       ├── sway.conf             # Compositor config: 1080p60, fullscreen, hidden cursor
-│       ├── luna-kiosk.service    # tty1 session for the `kiosk` user
-│       ├── pam.d-cage            # PAM stack for the kiosk session
-│       ├── kiosk-cdp             # Minimal Chrome DevTools client (screenshots / JS)
-│       ├── 70-ds4-hidraw.rules   # hidraw access for the Gamepad API
-│       └── user-1001.slice-memory.conf  # 2.5 GB RAM cap for the kiosk session
+│   ├── luna-kiosk/
+│   │   ├── luna-kiosk            # Chrome kiosk launcher (ChromeOS UA, VAAPI)
+│   │   ├── sway.conf             # Compositor config: 1080p60, fullscreen, hidden cursor
+│   │   ├── luna-kiosk.service    # tty1 session for the `kiosk` user
+│   │   ├── pam.d-cage            # PAM stack for the kiosk session
+│   │   ├── kiosk-cdp             # Minimal Chrome DevTools client (screenshots / JS)
+│   │   ├── 70-ds4-hidraw.rules   # hidraw access for the Gamepad API
+│   │   └── user-1001.slice-memory.conf  # 2.5 GB RAM cap for the kiosk session
+│   └── panny/
+│       └── panny.service         # Sandboxed unit for the Claude-powered game (code lives in its own project)
 │
 ├── vps-finland/
 │   └── watchdog/
@@ -137,7 +172,9 @@ This project was built using an **AI-Augmented Systems Engineering** methodology
 * **Scripting & Automation:** Python (stdlib only), Bash, systemd, udev, n8n
 * **Desktop-less graphics:** sway (wlroots), Google Chrome (Ozone/Wayland, VAAPI), PipeWire
 * **Bluetooth:** BlueZ, `hid-playstation` kernel driver
-* **Monitoring:** Telegram Bot API, external Dead Man's Switch (Mikr.us VPS)
+* **Monitoring & Messaging:** Telegram Bot API, external Dead Man's Switch (Mikr.us VPS)
+* **Networking & Security:** Tailscale (WireGuard mesh, Tailscale Serve), fail2ban, key-only SSH
+* **AI:** Claude Code (infrastructure operations), Anthropic API (game characters)
 
 ---
 
