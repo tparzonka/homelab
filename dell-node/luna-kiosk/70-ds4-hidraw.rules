@@ -1,0 +1,5 @@
+# DualShock 4 / DualSense: hidraw dla Chrome (Gamepad API, wibracje) w kiosku Luny
+KERNEL=="hidraw*", KERNELS=="*054C:05C4*", MODE="0660", GROUP="input"
+KERNEL=="hidraw*", KERNELS=="*054C:09CC*", MODE="0660", GROUP="input"
+KERNEL=="hidraw*", KERNELS=="*054C:0CE6*", MODE="0660", GROUP="input"
+KERNEL=="hidraw*", ATTRS{idVendor}=="054c", MODE="0660", GROUP="input"

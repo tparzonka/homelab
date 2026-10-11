@@ -1,0 +1,15 @@
+[Unit]
+Description=Tryb gry: pad PS4 polaczony => qBittorrent wstrzymany
+After=network-online.target docker.service bluetooth.service
+Wants=network-online.target
+
+[Service]
+User=tomek
+ExecStart=/usr/bin/python3 /home/tomek/master-lab/game-mode/game_mode.py
+StateDirectory=game-mode
+StateDirectoryMode=0755
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,120 +1,136 @@
-# 🌐 Distributed Hybrid Homelab: Automation, Observability & Redundancy
+# 🌐 Hybrid Homelab: Media, Automation, Cloud Gaming & External Watchdog
 
-> **Reference Architecture:** A high-availability, resource-optimized distributed infrastructure spanning a local powerhouse server, an ARM-based edge node, and a cloud-based external watchdog. Designed to simulate production environments on legacy hardware.
+> **Reference Architecture:** A consolidated home server that runs media, automation and storage, doubles as a cloud-gaming console on the living-room TV, and is supervised by an external watchdog in another country. It evolved from a 3-node legacy setup (see [`archive/`](archive/)).
 
-![Status](https://img.shields.io/badge/Status-Production_Ready-success)
-![OS](https://img.shields.io/badge/OS-Debian%20|%20Ubuntu%20|%20Alpine-orange)
-![Nodes](https://img.shields.io/badge/Nodes-3_Distributed-blue)
-![Architecture](https://img.shields.io/badge/Arch-x86_&_ARM-red)
+![Status](https://img.shields.io/badge/Status-Production-success)
+![OS](https://img.shields.io/badge/OS-Ubuntu%20|%20Alpine-orange)
+![Nodes](https://img.shields.io/badge/Nodes-2_Distributed-blue)
+![Arch](https://img.shields.io/badge/Arch-x86-red)
 
 ---
 
 ## 🏗️ Architecture Overview
 
-The infrastructure is strategically split across three distinct nodes to ensure high availability, efficient resource allocation, and a "Dead Man's Switch" monitoring capability.
+### 1. `dell-node` (Main server, Poland)
+**Hardware:** Dell OptiPlex, Intel i5-6500T (HD Graphics 530), 8 GB RAM, 128 GB SSD + 458 GB HDD, HDMI → 4K TV
+**OS:** Ubuntu Server 24.04 LTS
 
-### 1. `acer-node` (Primary Worker - Poland)
-**Hardware:** Acer Switch 10 (Intel Atom, 2GB RAM, 500GB HDD)  
-The "Heavy Lifter" node handling resource-intensive applications.
-*   **Automation Hub:** Self-hosted **n8n** instance for complex business & system workflows.
-*   **Media Stack:** Automated management (Jellyfin, Radarr, Bazarr, qBittorrent).
-*   **Private Cloud:** Secure file synchronization via Syncthing.
+| Layer | Service | Notes |
+|---|---|---|
+| Docker | **Jellyfin** | media server, Intel Quick Sync (`/dev/dri`) hardware transcoding |
+| Docker | **qBittorrent** | downloads to the HDD, Telegram notification on completion |
+| Docker | **n8n** | workflow automation (isolated `backend` network) |
+| Docker | **Samba** | `/mnt/data` share for Windows clients |
+| systemd | **statusbot** | Telegram bot: `/status /temp /cpu /ram /dyski /gpu /docker /alerty /gra` + threshold alerts |
+| systemd | **luna-kiosk** | Amazon Luna cloud gaming on the TV (sway + Chrome kiosk) |
+| systemd | **game-mode** | PS4 controller connected ⇒ all torrents paused |
 
-### 2. `rpi-node` (Edge Node - Poland)
-**Hardware:** Raspberry Pi 3 (ARM, 1GB RAM)  
-The "Network Core" node handling essential lightweight services.
-*   **Network Security:** **Pi-hole** for network-wide DNS-level ad-blocking.
-*   **Monitoring:** **Uptime Kuma** for real-time service availability tracking.
-*   **Dashboard:** **Homer** as a centralized landing page for the infrastructure.
-
-### 3. `vps-finland` (External Watchdog - Helsinki)
-**Hardware:** Cloud VPS (256MB RAM)  
-The "Guardian" node hosted in Helsinki, Finland. 
-*   **Distributed Monitoring:** A lightweight "Dead Man's Switch" watchdog. Using a ultra-low resource environment (256MB RAM) to host critical monitoring scripts, ensuring 100% uptime with minimal overhead.
+### 2. `vps-finland` (External watchdog, Helsinki)
+**Hardware:** Mikr.us VPS (Alpine Linux, ultra-low RAM)
+A **Dead Man's Switch**: the Dell checks in over SSH every 5 minutes; if the check-ins stop for more than 10 minutes (power or internet outage at home), the VPS sends a Telegram alarm, then repeats it once an hour instead of every 5 minutes.
 
 ---
 
 ## 🧠 Engineering Challenges & Solutions
 
-### 1. Extreme Resource Optimization (Legacy Hardware)
-**Problem:** Running modern Docker stacks on 1GB/2GB RAM nodes leads to OOM (Out Of Memory) crashes.  
-**Solution:** 
-*   Implemented **ZRAM (LZ4 compression)** and tuned **Kernel Swappiness** (`vm.swappiness=5`) to handle memory spikes without killing the SD card.
-*   **On-Demand Service Lifecycle:** Developed a custom Bash manager that starts heavy services (Radarr/Bazarr) via Telegram triggers and automatically shuts them down after 60 mins of inactivity to free up RAM.
+### 1. Living-room cloud gaming on a headless server
+**Problem:** Use the TV-connected server as a console for Amazon Luna without a desktop environment, a keyboard or extra hardware, and without disturbing the server workloads.
+**Solution:**
+* A dedicated unprivileged `kiosk` user runs a PAM/logind session on tty1 → **sway** (as a bare compositor) → **Google Chrome `--kiosk`**. The session is always on, so switching the TV input shows Luna immediately (the iGPU has no HDMI-CEC, so input switching can't be detected).
+* Luna does not officially support Linux: Chrome presents a **ChromeOS user agent**.
+* The HD 530 can only drive 4K over HDMI at **24 Hz**. `cage` crashed on runtime mode changes and ignored the kernel `video=` parameter, so the kiosk moved to **sway** with `output HDMI-A-1 mode 1920x1080@60Hz`.
+* The Chrome memory cap is set on `user-1001.slice` (2.5 GB): PAM moves Chrome into the login session, so a `MemoryMax` on the unit itself didn't apply.
+* A small stdlib-only DevTools client (`kiosk-cdp`) takes screenshots and runs JS in the kiosk over SSH for remote debugging.
 
-### 2. Security & Zero-Trust Networking
-**Problem:** Need for remote access without exposing the home network via insecure Port Forwarding.  
-**Solution:** 
-*   **No Open Ports:** Eliminated all port forwarding on the router.
-*   **Encrypted Tunnels:** Utilized WireGuard-based P2P tunnels for secure cross-node communication and administrative access.
+### 2. Zero-latency gaming: automatic "game mode"
+**Problem:** Torrent traffic (including seeding uploads) adds latency to game streaming.
+**Solution:** `game-mode.service` polls `/proc/bus/input/devices` every 5 s for a Sony controller on the Bluetooth bus:
+* **Controller connects** → every active torrent (downloading **and** seeding) is stopped through the qBittorrent Web API. Their hashes are persisted to `/var/lib/game-mode/state.json`.
+* **While gaming** → torrents started in the meantime (e.g. by n8n) are stopped and added to the list.
+* **Controller disconnects** (powered off, or the BlueZ `IdleTimeout=15` min) → only the torrents it stopped are resumed, with forced-start flags restored. Manually paused torrents stay paused.
+* The state survives reboots, and every transition is reported on Telegram.
 
-### 3. Proactive Observability & Alerting
-**Problem:** Distributed systems can fail "silently" if only local monitoring is used.  
-**Solution:** 
-*   Built a **Multi-Node Health Check** system. Custom Bash scripts monitor CPU temp, RAM, and Disk health.
-*   Integrated a **Telegram Bot API** as a central message bus for hardware thresholds, service downtime, and automated backup confirmations.
+### 3. Pairing a DualShock 4 when Bluetooth pairing fails
+**Problem:** Inquiry-based pairing failed: the controller was bound to another host, and the Dell's internal BT antenna is weak. BlueZ's `sixaxis` cable-pairing plugin didn't fire for the DS4 v2.
+**Solution:** `ds4_cable_pair.py` pairs over USB the way a PS4 does:
+* It writes the host BD_ADDR and a link key to the controller via HID feature report `0x13`.
+* It writes the same key into BlueZ storage, together with the **HID SDP record** extracted from `sixaxis.so`. Without that record BlueZ rejects the connection with `Could not parse HID SDP record`.
+* It edits the files only while `bluetoothd` is stopped, because the daemon overwrites its cache on shutdown.
 
-### 4. Intelligent Disaster Recovery
-**Problem:** Frequent SD card failures on Raspberry Pi and potential data loss on legacy drives.  
-**Solution:** 
-*   Developed an **Identity-Based Backup Strategy** using `rclone` and `tar`. 
-*   The logic triggers delta-syncs to Google Drive **only if** configuration changes (`.yml`, `.sh`, `.conf`) are detected within a 24-hour window, minimizing bandwidth and wear.
+### 4. Proactive observability & alerting
+* **Telegram status bot** (stdlib Python, long polling, no open ports) with hysteresis-based alerts: CPU temperature, disk usage, low RAM, `/mnt/data` unmounted, containers down.
+* **External watchdog** in Finland catches what local monitoring can't: a dead server or a dead internet link.
+
+### 5. Storage reliability
+* **Mount race:** the HDD entry uses `nofail`, which used to leave an empty `/mnt/data` if mounting lagged at boot. A systemd drop-in (`RequiresMountsFor=/mnt/data`) makes `docker.service` wait for the disk.
+* **Ownership corruption:** the `dperson/samba` image maps its internal user to a host UID/GID that flips ownership on the share. It is mitigated by a 5-minute `chown` cron job, and Samba shares never expose home or config directories.
 
 ---
 
 ## 📂 Project Structure
 
 ```text
-├── acer-node/                # Primary Server (x86)
-│   ├── media/                # Media stack (Docker Compose)
-│   ├── n8n/                  # Automation engine (Docker Compose)
-│   ├── acer_backup.sh        # Advanced cloud backup logic
-│   ├── get_stats.sh          # System metrics collector
-│   └── health_check.sh       # Hardware watchdog & Telegram alerts
+├── dell-node/
+│   ├── statusbot/
+│   │   └── statusbot.py          # Telegram status bot + alerts (config in statusbot.env, not committed)
+│   ├── game-mode/
+│   │   ├── game_mode.py          # Controller connected => qBittorrent paused
+│   │   ├── game-mode.service
+│   │   ├── ds4_cable_pair.py     # DualShock 4 USB cable pairing (link key + SDP record)
+│   │   └── pair_pad.sh           # Classic bluetoothctl pairing (fallback)
+│   └── luna-kiosk/
+│       ├── luna-kiosk            # Chrome kiosk launcher (ChromeOS UA, VAAPI)
+│       ├── sway.conf             # Compositor config: 1080p60, fullscreen, hidden cursor
+│       ├── luna-kiosk.service    # tty1 session for the `kiosk` user
+│       ├── pam.d-cage            # PAM stack for the kiosk session
+│       ├── kiosk-cdp             # Minimal Chrome DevTools client (screenshots / JS)
+│       └── 70-ds4-hidraw.rules   # hidraw access for the Gamepad API
 │
-├── rpi-node/                 # Edge Node (Raspberry Pi / ARM)
-│   ├── homer/                # Central Dashboard
-│   ├── pihole/               # Network-wide DNS protection
-│   ├── uptime/               # Service availability monitoring
-│   ├── backup_configs.sh     # Lightweight config sync script
-│   └── health_check.sh       # RPi-specific hardware monitoring
+├── vps-finland/
+│   └── watchdog/                 # Dead Man's Switch
 │
-└── vps-finland/              # External Cloud Node
-    └── watchdog/
-        └── check_poland.sh   # Distributed "Dead Man's Switch" logic
+└── archive/                      # Retired legacy nodes (replaced by dell-node)
+    ├── acer-node/                # Acer Switch 10 (Atom, 2 GB): n8n + media stack
+    └── rpi-node/                 # Raspberry Pi 3: Pi-hole, Uptime Kuma, Homer
 ```
+
+---
+
+## 🗄️ History
+
+The first version ran on legacy hardware: an **Acer Switch 10** (Intel Atom, 2 GB RAM) and a **Raspberry Pi 3** (1 GB RAM). That required ZRAM, aggressive swappiness tuning and an on-demand service lifecycle manager. Both nodes were consolidated into the Dell. Their configs are kept in [`archive/`](archive/) for reference.
+
 ---
 
 ## 🤝 Transparency: Human vs. AI Role
 
-This project was built using an **AI-Augmented Systems Engineering** methodology. The collaboration was structured to simulate a professional DevOps environment where strategic oversight meets technical automation.
+This project was built using an **AI-Augmented Systems Engineering** methodology.
 
-*   **Lead Implementation Engineer (Me):**
-    *   **Strategic Vision:** Defined infrastructure goals, handled strict hardware constraints (legacy 1GB/2GB RAM devices), and prioritized services based on resource availability.
-    *   **Hardware Orchestration:** Physical setup and integration of the Raspberry Pi 3B, the Acer Switch 10 (Intel Atom), and the external storage arrays.
-    *   **Hands-on Execution:** Manual deployment of Docker stacks, terminal-level troubleshooting, and system-level repairs (including EXT4 filesystem recovery).
-    *   **Critical Decision Making:** Evaluated and selected tools (e.g., opting for Alpine Linux on VPS) to minimize overhead.
+* **Lead Implementation Engineer (Me):**
+  * **Strategic Vision:** Defined infrastructure goals, hardware constraints and service priorities.
+  * **Hardware Orchestration:** Physical setup of the nodes, storage, the TV/HDMI link and the controller.
+  * **Hands-on Execution & Decisions:** Deployment, testing and acceptance of every change (e.g. fully stopping torrents during gaming rather than throttling them).
 
-*   **Technical Architect & Advisor (AI):**
-    *   **Blueprinting:** Provided optimized Docker Compose templates and advised on system-level tuning parameters (ZRAM, Swappiness).
-    *   **Scripting Support:** Assisted in developing custom Bash scripts for hardware monitoring, "Dead Man's Switch" logic, and the "On-Demand" service lifecycle manager.
-    *   **Troubleshooting Consultant:** Acted as a deep-level technical resource for resolving complex Linux errors (UUID mounting issues, Docker PID pipe EOF errors).
+* **Technical Architect & Advisor (AI, Claude Code):**
+  * **Design & Implementation:** Docker Compose layouts, the Telegram status bot, the game-mode service, the Luna kiosk and the DS4 cable-pairing tool.
+  * **Troubleshooting:** Root-causing issues such as the 4K@24 Hz HDMI limit, the missing HID SDP record and the Samba UID mapping.
 
 ---
 
 ## 🚀 Technology Stack
 
-*   **Containerization:** Docker, Docker Compose
-*   **Operating Systems:** Debian (x86), Raspberry Pi OS (ARM), Alpine Linux (Cloud)
-*   **Scripting & Automation:** Bash (System Logic), n8n (Workflow Automation)
-*   **Monitoring & Observability:** Uptime Kuma, Pi-hole, Telegram Bot API
-*   **Cloud & Storage:** Rclone (Google Drive), Mikr.us (External VPS)
+* **Containerization:** Docker, Docker Compose
+* **Operating Systems:** Ubuntu Server 24.04 (x86), Alpine Linux (cloud)
+* **Scripting & Automation:** Python (stdlib only), Bash, systemd, udev, n8n
+* **Desktop-less graphics:** sway (wlroots), Google Chrome (Ozone/Wayland, VAAPI), PipeWire
+* **Bluetooth:** BlueZ, `hid-playstation` kernel driver
+* **Monitoring:** Telegram Bot API, external Dead Man's Switch (Mikr.us VPS)
 
 ---
 
 ## 🔒 Security & Privacy Note
 
-This repository serves as a **Sanitized Reference Implementation**. For security reasons:
-*   All sensitive data (API Tokens, Passwords, IP Addresses) has been replaced with placeholders like `[YOUR_SECURE_TOKEN]`.
-*   In production, these variables are managed via encrypted `.env` files and secret managers, which are excluded from version control.
-*   The architecture follows a "No Port Forwarding" policy to minimize the attack surface of the home network.
+This repository is a **Sanitized Reference Implementation**:
+* All sensitive data (API tokens, passwords, internal addresses) is replaced with placeholders like `[YOUR_TELEGRAM_BOT_TOKEN]` or `[DELL_LAN_IP]`.
+* In production, secrets live in `.env` files (`chmod 600`), which are excluded from version control.
+* The kiosk runs as an unprivileged user without Docker access. Chrome's DevTools port is bound to `127.0.0.1` only and reachable through an SSH tunnel.

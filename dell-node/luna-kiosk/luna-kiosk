@@ -1,0 +1,12 @@
+#!/bin/sh
+# Chrome w trybie kiosku z Amazon Luna (UA ChromeOS, bo Luna nie wspiera Linuksa)
+UA="Mozilla/5.0 (X11; CrOS x86_64 16181.61.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
+exec /usr/bin/google-chrome-stable \
+  --kiosk --start-fullscreen --force-device-scale-factor=1 --no-first-run --noerrdialogs --disable-infobars \
+  --disable-session-crashed-bubble --password-store=basic --user-data-dir=/home/kiosk/.config/luna-chrome \
+  --ozone-platform=wayland \
+  --enable-features=VaapiVideoDecoder,VaapiIgnoreDriverChecks,AcceleratedVideoDecodeLinuxGL \
+  --autoplay-policy=no-user-gesture-required \
+  --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 \
+  --user-agent="$UA" \
+  https://luna.amazon.com/
