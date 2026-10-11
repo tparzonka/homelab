@@ -1,0 +1,17 @@
+[Unit]
+Description=Telegram status bot (Dell)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=tomek
+Group=tomek
+SupplementaryGroups=docker video render
+# intel_gpu_top potrzebuje dostępu do PMU i915
+AmbientCapabilities=CAP_PERFMON
+ExecStart=/usr/bin/python3 /home/tomek/master-lab/statusbot/statusbot.py
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

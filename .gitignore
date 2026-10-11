@@ -1,0 +1,4 @@
+# Sekrety — tylko szablony *.env.example trafiają do repo
+.env
+*.env
+!*.env.example

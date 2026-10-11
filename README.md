@@ -71,8 +71,18 @@ A **Dead Man's Switch**: the Dell checks in over SSH every 5 minutes; if the che
 
 ```text
 ├── dell-node/
+│   ├── docker-compose.yml        # Jellyfin, qBittorrent, n8n, Samba (secrets via ${VARS})
+│   ├── .env.example              # Template for .env (never committed)
+│   ├── notify.sh                 # qBittorrent "download finished" → Telegram
+│   ├── scripts/
+│   │   ├── puk_puk.sh            # Check-in to the external watchdog (cron, every 5 min)
+│   │   └── crontab.txt           # Cron jobs (check-in + Samba ownership fix)
+│   ├── systemd/
+│   │   └── docker-wait-for-data-disk.conf  # docker.service waits for /mnt/data
 │   ├── statusbot/
-│   │   └── statusbot.py          # Telegram status bot + alerts (config in statusbot.env, not committed)
+│   │   ├── statusbot.py          # Telegram status bot + alerts
+│   │   ├── statusbot.service
+│   │   └── statusbot.env.example
 │   ├── game-mode/
 │   │   ├── game_mode.py          # Controller connected => qBittorrent paused
 │   │   ├── game-mode.service
@@ -84,10 +94,13 @@ A **Dead Man's Switch**: the Dell checks in over SSH every 5 minutes; if the che
 │       ├── luna-kiosk.service    # tty1 session for the `kiosk` user
 │       ├── pam.d-cage            # PAM stack for the kiosk session
 │       ├── kiosk-cdp             # Minimal Chrome DevTools client (screenshots / JS)
-│       └── 70-ds4-hidraw.rules   # hidraw access for the Gamepad API
+│       ├── 70-ds4-hidraw.rules   # hidraw access for the Gamepad API
+│       └── user-1001.slice-memory.conf  # 2.5 GB RAM cap for the kiosk session
 │
 ├── vps-finland/
-│   └── watchdog/                 # Dead Man's Switch
+│   └── watchdog/
+│       ├── check_home.sh         # Dead Man's Switch (cron, every 5 min)
+│       └── telegram.env.example
 │
 └── archive/                      # Retired legacy nodes (replaced by dell-node)
     ├── acer-node/                # Acer Switch 10 (Atom, 2 GB): n8n + media stack
@@ -131,6 +144,7 @@ This project was built using an **AI-Augmented Systems Engineering** methodology
 ## 🔒 Security & Privacy Note
 
 This repository is a **Sanitized Reference Implementation**:
-* All sensitive data (API tokens, passwords, internal addresses) is replaced with placeholders like `[YOUR_TELEGRAM_BOT_TOKEN]` or `[DELL_LAN_IP]`.
-* In production, secrets live in `.env` files (`chmod 600`), which are excluded from version control.
+* Secrets follow the **12-factor "config in environment"** pattern: code reads them from environment variables (`${SAMBA_PASSWORD}`, `${TELEGRAM_BOT_TOKEN}` …) or from a local `*.env` file. Only `*.env.example` templates are committed, and `.gitignore` blocks real `.env` files.
+* Non-secret but private values (hostnames, ports, internal IPs) are replaced with placeholders like `[FROG_HOST]` or `[DELL_LAN_IP]`.
+* In production, `.env` files are `chmod 600` and never leave the host.
 * The kiosk runs as an unprivileged user without Docker access. Chrome's DevTools port is bound to `127.0.0.1` only and reachable through an SSH tunnel.

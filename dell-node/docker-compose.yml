@@ -1,0 +1,98 @@
+services:
+  # --- AUTOMATYZACJA ---
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n_master
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - N8N_SECURE_COOKIE=false
+      - N8N_DISABLE_TELEMETRY=true
+      - NODE_OPTIONS=--max-old-space-size=4096
+    volumes:
+      - ./n8n_data:/home/node/.n8n
+    ports:
+      - "5678:5678"
+    networks:
+      - frontend
+      - backend
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+
+  # --- MULTIMEDIA ---
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    user: 1000:1000
+    group_add:
+      - "993"
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - ./jellyfin_config:/config
+      - /mnt/data:/media
+    ports:
+      - "8096:8096"
+    restart: unless-stopped
+    networks:
+      - frontend
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+
+  # --- POBIERALNIA ---
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Warsaw
+      - WEBUI_PORT=8085
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
+    ports:
+      - "8085:8085"
+      - "6881:6881"
+      - "6881:6881/udp"
+    volumes:
+      - ./qbit_config:/config
+      - /mnt/data:/downloads
+      - ./notify.sh:/notify.sh
+    restart: unless-stopped
+    networks:
+      - frontend
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  # --- SAMBA ---
+  samba:
+    image: dperson/samba:latest
+    container_name: samba_master
+    restart: unless-stopped
+    ports:
+      - "139:139"
+      - "445:445"
+    volumes:
+      - /mnt/data:/mnt/data
+    command: >
+      -u "tomek;${SAMBA_PASSWORD}"
+      -s "Dell-Magazyn;/mnt/data;yes;no;yes;all;all;all"
+      -p
+    environment:
+      - TZ=Europe/Warsaw
+    networks:
+      - frontend
+
+networks:
+  frontend:
+    driver: bridge
+  backend:
+    driver: bridge
+    internal: true

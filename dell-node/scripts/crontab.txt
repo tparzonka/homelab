@@ -1,0 +1,2 @@
+*/5 * * * * /home/tomek/master-lab/scripts/puk_puk.sh
+*/5 * * * * sudo /usr/bin/chown -R tomek:tomek /mnt/data >/dev/null 2>&1
