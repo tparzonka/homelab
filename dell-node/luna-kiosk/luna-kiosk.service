@@ -1,7 +1,7 @@
 [Unit]
 Description=Amazon Luna kiosk on HDMI (sway + Chrome)
-After=systemd-user-sessions.service network-online.target bluetooth.service
-Wants=network-online.target
+After=console-session.service systemd-user-sessions.service network-online.target bluetooth.service
+Wants=network-online.target console-session.service
 Conflicts=getty@tty1.service
 After=getty@tty1.service
 

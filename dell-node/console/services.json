@@ -1,0 +1,22 @@
+[
+  {
+    "id": "luna",
+    "name": "Amazon Luna",
+    "subtitle": "Gry w chmurze, bez pobierania",
+    "logo": "brand/amazonluna.svg",
+    "accent": "#9c27b0",
+    "bg": ["#3a1068", "#14062b"],
+    "type": "web",
+    "url": "https://luna.amazon.com/"
+  },
+  {
+    "id": "steamlink",
+    "name": "Steam Link",
+    "subtitle": "Gry z Twojego komputera na telewizorze",
+    "logo": "brand/steam.svg",
+    "accent": "#00adee",
+    "bg": ["#1b2838", "#0e141b"],
+    "type": "flatpak",
+    "app_id": "com.valvesoftware.SteamLink"
+  }
+]

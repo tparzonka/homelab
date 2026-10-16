@@ -22,8 +22,9 @@
 | Docker | **n8n** | workflow automation (isolated `backend` network) |
 | Docker | **Samba** | `/mnt/data` share for Windows clients |
 | systemd | **statusbot** | Telegram bot: `/status /temp /cpu /ram /dyski /gpu /docker /alerty /gra` + threshold alerts |
-| systemd | **luna-kiosk** | Amazon Luna cloud gaming on the TV (sway + Chrome kiosk) |
-| systemd | **game-mode** | PS4 controller connected ⇒ all torrents paused |
+| systemd | **console-session** | TV console: standby clock, home screen and session lifecycle for Amazon Luna and Steam Link |
+| systemd | **luna-kiosk** | sway + Chrome kiosk on HDMI that renders the console UI |
+| systemd | **game-mode** | console in use ⇒ all torrents paused |
 | systemd | **panny** | *„Panny młode w wannie”*: browser detective game with Claude-powered characters (Node.js, SQLite), published to the tailnet via Tailscale Serve |
 | system | **Tailscale** | WireGuard mesh VPN: remote access from phones and HTTPS for the game |
 | system | **fail2ban** | brute-force protection for SSH |
@@ -66,10 +67,25 @@ Everything uses outbound HTTPS only: long polling, no webhooks, no open ports. T
 
 ## 🧠 Engineering Challenges & Solutions
 
-### 1. Living-room cloud gaming on a headless server
-**Problem:** Use the TV-connected server as a console for Amazon Luna without a desktop environment, a keyboard or extra hardware, and without disturbing the server workloads.
+### 1. A game console out of a headless server
+**Problem:** Turn the TV-connected server into a console for cloud gaming (Amazon Luna) and streaming games from the main PC (Steam Link). It has to work with only a controller, have no desktop environment, and leave the server workloads alone.
 **Solution:**
-* A dedicated unprivileged `kiosk` user runs a PAM/logind session on tty1 → **sway** (as a bare compositor) → **Google Chrome `--kiosk`**. The session is always on, so switching the TV input shows Luna immediately (the iGPU has no HDMI-CEC, so input switching can't be detected).
+* `console-session.service` (stdlib Python) is a small state machine driven by the controller's evdev events:
+  ```
+  STANDBY (clock + weather) --any button--> HOME (Luna | Steam Link) --✕--> PLAYING
+  PLAYING --hold PS for 2 s--> HOME          HOME/PLAYING --15 min without input--> STANDBY (app closed)
+  ```
+  The PS button and idle time are read straight from `/dev/input`, so they keep working while Steam Link owns the controller.
+* The UI is a local web app (Gamepad API) served on `127.0.0.1` and rendered by the kiosk Chrome.
+  * **Home screen:** two full-height panels in each brand's colors; the selected one widens.
+  * **Standby screen:** a big clock with plain-text weather (Open-Meteo, no API key). It jumps to a new spot every 4 minutes to prevent TV burn-in.
+  * **New services:** adding one is a single entry in `services.json`.
+* **Launching services:**
+  * **Luna:** the daemon navigates Chrome over DevTools.
+  * **Steam Link:** a flatpak started inside the sway session. The kiosk session inherits ambient `cap_wake_alarm` and `bwrap` refuses to start with capabilities, so it is launched through `setpriv --inh-caps=-all --ambient-caps=-all`.
+  * **Returning to Chrome:** sway allows a single fullscreen window per workspace, so the daemon re-fullscreens Chrome when Steam Link closes. Otherwise the browser's tab bar would show on the TV.
+* A dedicated unprivileged `kiosk` user runs a PAM/logind session on tty1 → **sway** (as a bare compositor) → **Google Chrome `--kiosk`**. The session is always on, so switching the TV input shows the console immediately (the iGPU has no HDMI-CEC, so input switching can't be detected).
+* **HDMI audio:** two WirePlumber rules handle it. One pins the card to the HDMI profile, because the analog profile has a higher priority and no jack detection. The other disables the controller's own USB sound card, which otherwise grabbed the default output.
 * Luna does not officially support Linux: Chrome presents a **ChromeOS user agent**.
 * The HD 530 can only drive 4K over HDMI at **24 Hz**. `cage` crashed on runtime mode changes and ignored the kernel `video=` parameter, so the kiosk moved to **sway** with `output HDMI-A-1 mode 1920x1080@60Hz`.
 * The Chrome memory cap is set on `user-1001.slice` (2.5 GB): PAM moves Chrome into the login session, so a `MemoryMax` on the unit itself didn't apply.
@@ -77,10 +93,10 @@ Everything uses outbound HTTPS only: long polling, no webhooks, no open ports. T
 
 ### 2. Zero-latency gaming: automatic "game mode"
 **Problem:** Torrent traffic (including seeding uploads) adds latency to game streaming.
-**Solution:** `game-mode.service` polls `/proc/bus/input/devices` every 5 s for a Sony controller on the Bluetooth bus:
-* **Controller connects** → every active torrent (downloading **and** seeding) is stopped through the qBittorrent Web API. Their hashes are persisted to `/var/lib/game-mode/state.json`.
-* **While gaming** → torrents started in the meantime (e.g. by n8n) are stopped and added to the list.
-* **Controller disconnects** (powered off, or the BlueZ `IdleTimeout=15` min) → only the torrents it stopped are resumed, with forced-start flags restored. Manually paused torrents stay paused.
+**Solution:** `game-mode.service` follows the console state (`/run/console/state.json`) every 5 s:
+* **Console wakes up** → every active torrent (downloading **and** seeding) is stopped through the qBittorrent Web API, before a game even starts. Their hashes are persisted to `/var/lib/game-mode/state.json`.
+* **While in use** → torrents started in the meantime (e.g. by n8n) are stopped and added to the list.
+* **Console returns to standby** → only the torrents it stopped are resumed, with forced-start flags restored. Manually paused torrents stay paused.
 * The state survives reboots, and every transition is reported on Telegram.
 
 ### 3. Pairing a DualShock 4 when Bluetooth pairing fails
@@ -89,6 +105,11 @@ Everything uses outbound HTTPS only: long polling, no webhooks, no open ports. T
 * It writes the host BD_ADDR and a link key to the controller via HID feature report `0x13`.
 * It writes the same key into BlueZ storage, together with the **HID SDP record** extracted from `sixaxis.so`. Without that record BlueZ rejects the connection with `Could not parse HID SDP record`.
 * It edits the files only while `bluetoothd` is stopped, because the daemon overwrites its cache on shutdown.
+
+**Outcome (honest):** pairing works, but the Dell's built-in Intel 8265 Bluetooth radio still can't carry the controller's data.
+* `btmon` traces showed multi-slot packets that were never acknowledged, `Connection Timeout` drops, and 0 bytes on hidraw while the controller was "connected".
+* Ruled out: BlueZ settings, a driver reset, Wi-Fi coexistence (tested with Wi-Fi off) and encryption.
+* Over USB the same controller works perfectly, so the console runs on a cable for now. An external USB Bluetooth adapter is the planned fix.
 
 ### 4. Proactive observability & alerting
 * **Telegram status bot** (stdlib Python, long polling, no open ports) with hysteresis-based alerts: CPU temperature, disk usage, low RAM, `/mnt/data` unmounted, containers down.
@@ -116,18 +137,25 @@ Everything uses outbound HTTPS only: long polling, no webhooks, no open ports. T
 │   │   ├── statusbot.py          # Telegram status bot + alerts
 │   │   ├── statusbot.service
 │   │   └── statusbot.env.example
+│   ├── console/
+│   │   ├── console_session.py    # State machine: standby / home / playing, evdev input, app lifecycle, API
+│   │   ├── console-session.service
+│   │   ├── services.json         # Launcher entries (Luna = web, Steam Link = flatpak)
+│   │   └── ui/                   # Standby + home screen (HTML/CSS/JS, Gamepad API), fonts, brand marks
 │   ├── game-mode/
-│   │   ├── game_mode.py          # Controller connected => qBittorrent paused
+│   │   ├── game_mode.py          # Console in use => qBittorrent paused
 │   │   ├── game-mode.service
 │   │   ├── ds4_cable_pair.py     # DualShock 4 USB cable pairing (link key + SDP record)
 │   │   └── pair_pad.sh           # Classic bluetoothctl pairing (fallback)
 │   ├── luna-kiosk/
-│   │   ├── luna-kiosk            # Chrome kiosk launcher (ChromeOS UA, VAAPI)
+│   │   ├── luna-kiosk            # Chrome kiosk (ChromeOS UA, VAAPI) opening the console UI
 │   │   ├── sway.conf             # Compositor config: 1080p60, fullscreen, hidden cursor
 │   │   ├── luna-kiosk.service    # tty1 session for the `kiosk` user
 │   │   ├── pam.d-cage            # PAM stack for the kiosk session
 │   │   ├── kiosk-cdp             # Minimal Chrome DevTools client (screenshots / JS)
 │   │   ├── 70-ds4-hidraw.rules   # hidraw access for the Gamepad API
+│   │   ├── 51-hdmi-default.lua   # WirePlumber: always use the HDMI audio profile
+│   │   ├── 52-ds4-audio-off.lua  # WirePlumber: ignore the controller's USB sound card
 │   │   └── user-1001.slice-memory.conf  # 2.5 GB RAM cap for the kiosk session
 │   └── panny/
 │       └── panny.service         # Sandboxed unit for the Claude-powered game (code lives in its own project)
@@ -170,7 +198,8 @@ This project was built using an **AI-Augmented Systems Engineering** methodology
 * **Containerization:** Docker, Docker Compose
 * **Operating Systems:** Ubuntu Server 24.04 (x86), Alpine Linux (cloud)
 * **Scripting & Automation:** Python (stdlib only), Bash, systemd, udev, n8n
-* **Desktop-less graphics:** sway (wlroots), Google Chrome (Ozone/Wayland, VAAPI), PipeWire
+* **Desktop-less graphics:** sway (wlroots), Google Chrome (Ozone/Wayland, VAAPI), PipeWire/WirePlumber
+* **Gaming:** Amazon Luna (web), Steam Link (flatpak), Gamepad API + evdev
 * **Bluetooth:** BlueZ, `hid-playstation` kernel driver
 * **Monitoring & Messaging:** Telegram Bot API, external Dead Man's Switch (Mikr.us VPS)
 * **Networking & Security:** Tailscale (WireGuard mesh, Tailscale Serve), fail2ban, key-only SSH

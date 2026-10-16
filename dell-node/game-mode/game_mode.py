@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tryb gry: gdy pad PS4 jest połączony przez Bluetooth, qBittorrent stoi.
+"""Tryb gry: gdy konsola jest w użyciu (ekran główny lub gra), qBittorrent stoi.
 
 Wejście w tryb gry: zapamiętuje aktywne torrenty (pobierane i seedowane)
 w STATE_FILE i zatrzymuje je. Wyjście: wznawia tylko zapamiętane.
@@ -16,9 +16,8 @@ import urllib.request
 QBIT = "http://[DELL_LAN_IP]:8085/api/v2/"   # adres LAN (whitelista qBita); 127.0.0.1 dostaje 403
 STATE_FILE = "/var/lib/game-mode/state.json"
 ENV_FILE = "/home/tomek/master-lab/statusbot/statusbot.env"
-INTERVAL = 5               # co ile sekund sprawdzać pada
-PAD_VENDOR = "054c"        # Sony (DualShock 4 / DualSense)
-BT_BUS = "0005"
+INTERVAL = 5               # co ile sekund sprawdzać stan konsoli
+CONSOLE_STATE = "/run/console/state.json"   # pisany przez console-session (idle/home/playing)
 
 ACTIVE_STATES = {
     "downloading", "stalledDL", "metaDL", "forcedMetaDL", "forcedDL", "queuedDL",
@@ -59,19 +58,14 @@ def telegram(text):
         log(f"telegram failed: {e}")
 
 
-# --- PAD ---
-def pad_connected():
-    """Czy w systemie jest pad Sony podłączony przez Bluetooth."""
+# --- KONSOLA ---
+def console_active():
+    """Czy konsola jest w użyciu (ekran główny albo gra) — stan z console-session."""
     try:
-        with open("/proc/bus/input/devices") as f:
-            blocks = f.read().split("\n\n")
-    except OSError:
+        with open(CONSOLE_STATE) as f:
+            return json.load(f).get("state", "idle") != "idle"
+    except (OSError, ValueError):
         return False
-    for b in blocks:
-        first = b.splitlines()[0] if b else ""
-        if f"Bus={BT_BUS}" in first and f"Vendor={PAD_VENDOR}" in first and "js" in b:
-            return True
-    return False
 
 
 # --- QBITTORRENT ---
@@ -120,14 +114,14 @@ def main():
     save_state(state)
     log(f"start, tryb gry={'tak' if state['gaming'] else 'nie'}")
     while True:
-        pad = pad_connected()
+        pad = console_active()
         try:
             if pad and not state["gaming"]:
                 hashes, forced = stop_active()
                 state = {"gaming": True, "hashes": hashes, "forced": forced, "since": int(time.time())}
                 save_state(state)
                 log(f"tryb gry ON, zatrzymano {len(hashes)} torrentów")
-                telegram(f"🎮 <b>Tryb gry</b>: pad połączony, wstrzymano torrenty: {len(hashes)}")
+                telegram(f"🎮 <b>Tryb gry</b>: konsola włączona, wstrzymano torrenty: {len(hashes)}")
             elif pad and state["gaming"]:
                 # torrenty dodane/wznowione w trakcie gry (np. przez n8n) też stają
                 hashes, forced = stop_active()

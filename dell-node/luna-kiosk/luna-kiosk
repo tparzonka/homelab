@@ -9,4 +9,4 @@ exec /usr/bin/google-chrome-stable \
   --autoplay-policy=no-user-gesture-required \
   --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 \
   --user-agent="$UA" \
-  https://luna.amazon.com/
+  http://127.0.0.1:8765/

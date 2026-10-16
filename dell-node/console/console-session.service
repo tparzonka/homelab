@@ -1,0 +1,19 @@
+[Unit]
+Description=Konsola na TV: lockscreen / ekran glowny / Luna + Steam Link
+After=network-online.target
+Wants=network-online.target
+Before=luna-kiosk.service
+
+[Service]
+User=kiosk
+Group=kiosk
+SupplementaryGroups=input
+ExecStart=/usr/bin/python3 /opt/console/console_session.py
+RuntimeDirectory=console
+RuntimeDirectoryMode=0755
+Restart=always
+RestartSec=3
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target
