@@ -1,0 +1,16 @@
+[Unit]
+Description=media-organizer: ukonczone torrenty -> biblioteka Jellyfin (Sonarr/Radarr + Claude)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=tomek
+ExecStart=/usr/bin/python3 /home/tomek/master-lab/media-organizer/media_organizer.py
+StateDirectory=media-organizer
+StateDirectoryMode=0755
+Restart=always
+RestartSec=30
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target

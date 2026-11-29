@@ -71,24 +71,48 @@ services:
         limits:
           memory: 2G
 
-  # --- SAMBA ---
-  samba:
-    image: dperson/samba:latest
-    container_name: samba_master
-    restart: unless-stopped
-    ports:
-      - "139:139"
-      - "445:445"
-    volumes:
-      - /mnt/data:/mnt/data
-    command: >
-      -u "tomek;${SAMBA_PASSWORD}"
-      -s "Dell-Magazyn;/mnt/data;yes;no;yes;all;all;all"
-      -p
+  # --- BIBLIOTEKA: rozpoznawanie i nazewnictwo (bez indekserow: nic same nie pobieraja) ---
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
     environment:
+      - PUID=1000
+      - PGID=1000
       - TZ=Europe/Warsaw
+    volumes:
+      - ./sonarr_config:/config
+      - /mnt/data:/downloads
+    ports:
+      - "8989:8989"
+    restart: unless-stopped
     networks:
       - frontend
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Warsaw
+    volumes:
+      - ./radarr_config:/config
+      - /mnt/data:/downloads
+    ports:
+      - "7878:7878"
+    restart: unless-stopped
+    networks:
+      - frontend
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Samba działa natywnie na hoście (smbd), nie w kontenerze: patrz dell-node/samba/smb.conf
 
 networks:
   frontend:

@@ -16,6 +16,7 @@
     "logo": "brand/steam.svg",
     "accent": "#00adee",
     "bg": ["#1b2838", "#0e141b"],
+    "launch_note": "Start trwa około 30 sekund.",
     "type": "flatpak",
     "app_id": "com.valvesoftware.SteamLink"
   }

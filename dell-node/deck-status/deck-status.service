@@ -1,0 +1,18 @@
+[Unit]
+Description=Status Della dla widżetu na Note 3 (JSON, tylko odczyt)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=tomek
+Group=tomek
+# docker ps (stan kontenerów) jak w statusbocie
+SupplementaryGroups=docker
+ExecStart=/usr/bin/python3 /home/tomek/master-lab/deck-status/deck_status.py
+Restart=always
+RestartSec=15
+MemoryMax=64M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

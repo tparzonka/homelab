@@ -30,6 +30,7 @@ HOME_URL = f"http://127.0.0.1:{PORT}/"
 IDLE_TIMEOUT = int(os.environ.get("CONSOLE_IDLE_TIMEOUT", 900))   # 15 min bez inputu
 PS_HOLD = 2.0                  # s przytrzymania PS = wyjście do ekranu głównego
 LAUNCH_GRACE = 90              # s na start aplikacji, zanim uznamy, że się zamknęła
+WAKE_COOLDOWN = 1.5            # s po ręcznym wyłączeniu trybu gry, w których pad nie budzi konsoli
 WEATHER = {"name": "Toruń", "lat": 53.0138, "lon": 18.5984}
 WEATHER_TTL = 1800
 PAD_VENDOR = "054c"            # Sony (DS4 / DualSense)
@@ -214,6 +215,7 @@ class Session:
         self.started_at = 0.0
         self.last_activity = 0.0
         self.last_fs_check = 0.0
+        self.wake_blocked_until = 0.0
         self.write_state()
 
     def write_state(self):
@@ -231,9 +233,23 @@ class Session:
 
     def on_activity(self):
         with self.lock:
-            self.last_activity = time.monotonic()
+            now = time.monotonic()
+            if now < self.wake_blocked_until:
+                return   # przycisk, który właśnie wyłączył tryb gry, nie może go od razu włączyć
+            self.last_activity = now
             if self.state == "idle":
                 self.set_state("home")
+
+    def standby(self):
+        """Ręczne wyłączenie trybu gry: zamknij usługę i przejdź w spoczynek (torrenty wracają)."""
+        with self.lock:
+            if self.state == "idle":
+                return False
+            log("tryb gry wyłączony ręcznie")
+            self.stop_current()
+            self.set_state("idle")
+            self.wake_blocked_until = time.monotonic() + WAKE_COOLDOWN
+            return True
 
     def on_pad_connected(self):
         self.on_activity()
@@ -286,7 +302,7 @@ class Session:
                 "state": self.state, "service": self.service, "idle_left": left,
                 "pad": {"present": bool(pad_event_nodes()), "battery": pad_battery()},
                 "net": {"ethernet": open(f"/sys/class/net/{ETH}/operstate").read().strip() == "up"},
-                "services": [{k: s.get(k) for k in ("id", "name", "subtitle", "accent", "logo", "bg")}
+                "services": [{k: s.get(k) for k in ("id", "name", "subtitle", "accent", "logo", "bg", "launch_note")}
                              for s in self.services.values()],
             }
 
@@ -357,6 +373,9 @@ def make_handler(session):
             if self.path == "/api/wake":
                 session.on_activity()
                 return self.send(200, {"ok": True})
+            if self.path == "/api/standby":
+                ok = session.standby()
+                return self.send(200 if ok else 409, {"ok": ok})
             self.send(404, {"error": "not found"})
 
     return Handler

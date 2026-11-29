@@ -14,7 +14,8 @@
   --text: #f2f2f0;
   --dim: rgba(242, 242, 240, 0.62);
   --accent: #9c27b0;          /* akcent wybranej usługi (ustawiany przez JS) */
-  --ease: cubic-bezier(.22, .8, .24, 1);
+  --ease: cubic-bezier(.22, .8, .24, 1);             /* wejścia/wyjścia (ease-out) */
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);    /* ruch po ekranie: przesuwanie granicy paneli */
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; overflow: hidden; }
@@ -37,67 +38,117 @@ body[data-view="lock"] #lock, body[data-view="home"] #home { opacity: 1; }
 .clock { font-size: 21vw; font-weight: 700; letter-spacing: -.015em; line-height: .82; font-variant-numeric: tabular-nums; margin-left: -.06em; }
 .date { font-size: 3vw; font-weight: 600; margin-top: 2.4vh; }
 .weather { display: flex; align-items: center; gap: 1.6vw; margin-top: 3.5vh; color: var(--dim); }
+.weather[hidden] { display: none; }   /* display:flex wyżej nadpisywał atrybut hidden */
 .w-icon svg { width: 4.2vw; height: 4.2vw; display: block; }
 .w-temp { font-size: 4.2vw; font-weight: 700; color: var(--text); line-height: 1; }
 .w-text { display: flex; flex-direction: column; gap: .3vh; font-size: 1.7vw; line-height: 1.25; }
 .w-text > span:first-child { color: var(--text); font-weight: 600; }
-.lock-hint { position: absolute; right: 5vw; bottom: 5vh; font-size: 1.35vw; color: rgba(242, 242, 240, .38); }
+.lock-hint { position: absolute; right: 5vw; bottom: 5vh; font-size: 1.35vw; color: var(--dim); }   /* ≥4.5:1 na #0c0c0d */
 
-/* --- EKRAN GŁÓWNY: drzwi --- */
-.doors { position: absolute; inset: 0; display: flex; }
-.door {
-  flex: 1 1 0; min-width: 0; position: relative; overflow: hidden;
-  background: linear-gradient(165deg, var(--bg1) 0%, var(--bg2) 100%);
-  display: flex; flex-direction: column; justify-content: flex-end;
-  padding: 0 5vw 14vh;
-  transition: flex-grow .5s var(--ease);
+/* Komunikat po ręcznym wyłączeniu trybu gry: wjeżdża od dołu, wyjeżdża tą samą drogą (przepis „Toast”) */
+/* Stoi przy dolnej krawędzi, pod najniższym położeniem bloku zegara (bottom ≥ 10vh), i zastępuje podpowiedź. */
+.toast {
+  position: absolute; left: 50%; bottom: 2.5vh; z-index: 2;
+  padding: 1.4vh 2.2vw; border-radius: 1vw; background: #26262a; color: var(--text);
+  font-size: 1.5vw; font-weight: 600; white-space: nowrap;
+  opacity: 1; transform: translate(-50%, 0);
+  transition: opacity 400ms ease, transform 400ms ease, display 400ms allow-discrete;
 }
-.door + .door { box-shadow: inset 1px 0 0 rgba(255,255,255,.07); }
-.door.focus { flex-grow: 1.7; }
+@starting-style { .toast { opacity: 0; transform: translate(-50%, 100%); } }
+.toast[hidden] { display: none; opacity: 0; transform: translate(-50%, 100%); }
+.lock-hint { transition: opacity 200ms var(--ease); }
+#lock:has(.toast:not([hidden])) .lock-hint { opacity: 0; }
+
+/* --- EKRAN GŁÓWNY: drzwi ---
+   Każde drzwi zajmują cały ekran, a widoczny pas wyznacza clip-path (--l = lewa krawędź, --w = szerokość, w vw;
+   liczone w app.js). Zmiana wyboru przesuwa granicę maski i treść przez transform: bez przeliczania układu,
+   bo to najczęstsza czynność w interfejsie (krzyżak). */
+.doors { position: absolute; inset: 0; }
+.door {
+  position: absolute; inset: 0;
+  background: linear-gradient(165deg, var(--bg1) 0%, var(--bg2) 100%);
+  clip-path: inset(0 calc(100vw - var(--l) - var(--w)) 0 var(--l));
+  transition: clip-path 200ms var(--ease-in-out);
+}
 /* niewybrane drzwi przygasają */
-.door::after { content: ""; position: absolute; inset: 0; background: #000; opacity: .58; transition: opacity .5s var(--ease); pointer-events: none; }
+.door::after { content: ""; position: absolute; inset: 0; background: #000; opacity: .58; transition: opacity 200ms var(--ease); pointer-events: none; }
 .door.focus::after { opacity: 0; }
-/* znacznik wyboru: pasek w kolorze marki przy górnej krawędzi */
+/* znacznik wyboru: pasek w kolorze marki przy górnej krawędzi widocznego pasa */
 .door::before {
   content: ""; position: absolute; top: 0; left: 0; right: 0; height: .9vh; background: var(--accent);
-  transform: scaleX(0); transform-origin: left; transition: transform .5s var(--ease);
+  transform: scaleX(0); transform-origin: var(--l) 0; transition: transform 200ms var(--ease);
 }
 .door.focus::before { transform: scaleX(1); }
+/* cienka linia na styku drzwi */
+.door .edge { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: rgba(255,255,255,.07); transform: translateX(var(--l)); transition: transform 200ms var(--ease-in-out); }
+.door:first-child .edge { display: none; }
 
+.door-inner {
+  position: absolute; left: 0; bottom: 14vh; width: calc(var(--w) - 10vw);
+  transform: translateX(calc(var(--l) + 5vw)); transition: transform 200ms var(--ease-in-out);
+}
 .mark { width: 13vh; height: 13vh; margin-bottom: 5vh; color: #fff; }
 .mark svg { width: 100%; height: 100%; fill: currentColor; display: block; }
-.door h2 { font-size: 6.4vw; font-weight: 700; line-height: .95; letter-spacing: -.01em; white-space: nowrap; transition: font-size .5s var(--ease); }
-.door:not(.focus) h2 { font-size: 4.6vw; }
-.door:not(.focus) p { white-space: normal; max-width: 26vw; }
-.door p { font-size: 1.75vw; color: var(--dim); margin-top: 1.6vh; white-space: nowrap; }
+.door h2 {
+  font-size: 6.4vw; font-weight: 700; line-height: .95; letter-spacing: -.01em; white-space: nowrap;
+  transform-origin: left bottom; transition: transform 200ms var(--ease-in-out);
+}
+.door:not(.focus) h2 { transform: scale(.72); }
+.door p { font-size: 1.75vw; color: var(--dim); margin-top: 1.6vh; }
 .go {
   display: inline-flex; align-items: center; gap: .9vw; margin-top: 4.5vh;
   font-size: 1.6vw; font-weight: 600; opacity: 0; transform: translateY(1vh);
-  transition: opacity .35s var(--ease), transform .35s var(--ease);
+  transition: opacity 200ms var(--ease), transform 200ms var(--ease);
 }
 .door.focus .go { opacity: 1; transform: none; }
 .glyph {   /* przycisk ✕ jak na padzie PlayStation */
   width: 2.6vw; height: 2.6vw; border-radius: 50%; display: grid; place-items: center;
   background: #f2f2f0; color: #1a1a1a; font-size: 1.3vw; font-weight: 700;
 }
-.door.press { filter: brightness(1.25); transition: filter .08s; }
+.door.press { filter: brightness(1.25); transition: filter 80ms; }
+/* fokus przeniesiony do paska stanu: wybrane drzwi zostają, ale bez zachęty do uruchomienia */
+body[data-zone="status"] .door.focus .go { opacity: 0; }
 
 .status {
   position: absolute; top: 4.5vh; right: 4vw; z-index: 2;
   display: flex; align-items: center; gap: 2.2vw; font-size: 1.5vw; font-weight: 600; color: var(--dim);
 }
 .status svg { width: 1.8vw; height: 1.8vw; fill: none; stroke: currentColor; stroke-width: 1.8; vertical-align: -0.35vw; margin-right: .5vw; }
+.status svg.chg { margin: 0 0 0 .3vw; fill: currentColor; stroke: none; }
+.status svg[hidden] { display: none; }
 .status .time { color: var(--text); font-size: 2.2vw; font-variant-numeric: tabular-nums; }
 .status .off { color: #ff7a6b; }
+/* przycisk „Wyłącz tryb gry”: osiągalny krzyżakiem w górę; wyraźna obwódka bez animacji (fokus to nawigacja) */
+.st-btn {
+  font: inherit; color: var(--text); background: rgba(255,255,255,.08); border: 0; cursor: none;
+  display: inline-flex; align-items: center; padding: .9vh 1.2vw; border-radius: .8vw;
+  outline: .25vw solid transparent; outline-offset: .3vw;
+  transition: transform 140ms var(--ease);
+}
+.st-btn.focus { outline-color: var(--text); background: rgba(255,255,255,.16); }
+.st-btn.press { transform: scale(.96); }
 .legend { position: absolute; left: 5vw; bottom: 4.5vh; z-index: 2; font-size: 1.3vw; color: var(--dim); }
 .legend b { color: var(--text); font-weight: 700; }
 
 /* --- Uruchamianie --- */
-#overlay { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: 1.6vh; padding: 0 5vw 14vh; background: rgba(8,8,10,.86); }
-#overlay[hidden] { display: none; }
+#overlay {
+  position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end;
+  gap: 1.6vh; padding: 0 5vw 14vh; background: rgba(8,8,10,.95);   /* tekst paneli pod spodem nie miesza się z komunikatem */
+  opacity: 1; transition: opacity 200ms var(--ease), display 200ms allow-discrete;   /* bez „przeskoku” całego ekranu */
+}
+@starting-style { #overlay { opacity: 0; } }
+#overlay[hidden] { display: none; opacity: 0; }
+#overlay-note:not(:empty)::after { content: " "; }
 #overlay-txt { font-size: 3.6vw; font-weight: 700; }
 .overlay-sub { font-size: 1.6vw; color: var(--dim); }
 .spinner { width: 4.5vw; height: 4.5vw; border-radius: 50%; border: .45vw solid rgba(255,255,255,.14); border-top-color: var(--accent); animation: spin .9s linear infinite; margin-bottom: 2vh; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/* Ograniczony ruch: mniej i łagodniej, nie zero. Zostają przejścia przezroczystości (pomagają zrozumieć zmianę),
+   znikają przesunięcia, skalowania i ruch maski. */
+@media (prefers-reduced-motion: reduce) {
+  .door, .door .edge, .door-inner, .door h2, .door::before, .st-btn { transition-duration: 0ms; }
+  .toast, .toast[hidden] { transform: translate(-50%, 0); }
+  @starting-style { .toast { transform: translate(-50%, 0); } }
+  .spinner { animation-duration: 2.4s; }
+}

@@ -13,10 +13,14 @@ const ICONS = {
 const STANDBY_SPOTS = [["6vw", "16vh"], ["30vw", "38vh"], ["10vw", "34vh"], ["40vw", "10vh"], ["20vw", "24vh"]];
 const STANDBY_EVERY = 4 * 60 * 1000;
 
+const FOCUS_WEIGHT = 1.7;    // ile razy szerszy jest wybrany panel od pozostałych
+
 let services = [];
 let focus = 0;
+let zone = "doors";          // gdzie jest fokus: "doors" (panele usług) albo "status" (przycisk w pasku stanu)
 let state = { state: "idle" };
 let launching = null;        // id usługi w trakcie uruchamiania
+let toastTimer = null;
 
 // --- dźwięki (< 100 ms, niskie częstotliwości) ---
 let ac = null;
@@ -71,7 +75,7 @@ async function loadWeather() {
     if (icon === "sun" && !w.is_day) icon = "moon";
     $("w-icon").innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${W_SVG[icon]}</svg>`;
     $("w-temp").textContent = w.temp; $("w-desc").textContent = desc; $("w-city").textContent = w.city;
-    $("w-feels").textContent = w.feels; $("w-max").textContent = w.max; $("w-min").textContent = w.min; $("w-wind").textContent = w.wind;
+    $("w-feels").textContent = w.feels; $("w-max").textContent = w.max; $("w-min").textContent = w.min;
     $("weather").hidden = false;
   } catch (e) { /* pogoda opcjonalna */ }
 }
@@ -101,32 +105,78 @@ async function renderTiles() {
     const [bg1, bg2] = s.bg || ["#222", "#111"];
     return `
     <article class="door" data-i="${i}" style="--bg1:${bg1};--bg2:${bg2};--accent:${s.accent}">
-      <div class="mark">${logos[i]}</div>
-      <h2>${s.name}</h2>
-      <p>${s.subtitle}</p>
-      <div class="go"><span class="glyph">✕</span>Uruchom</div>
+      <span class="edge"></span>
+      <div class="door-inner">
+        <div class="mark">${logos[i]}</div>
+        <h2>${s.name}</h2>
+        <p>${s.subtitle}</p>
+        <div class="go"><span class="glyph">✕</span>Uruchom</div>
+      </div>
     </article>`;
   }).join("");
   applyFocus();
 }
+// Pasy ekranu dla drzwi: wybrane dostają FOCUS_WEIGHT, reszta po 1. Wynik w vw trafia do --l / --w (clip-path w CSS).
+function layoutDoors() {
+  const total = FOCUS_WEIGHT + services.length - 1;
+  let left = 0;
+  document.querySelectorAll(".door").forEach((d, i) => {
+    const w = 100 * (i === focus ? FOCUS_WEIGHT : 1) / total;
+    d.style.setProperty("--l", `${left}vw`);
+    d.style.setProperty("--w", `${w}vw`);
+    left += w;
+  });
+}
 function applyFocus() {
   document.querySelectorAll(".door").forEach((t, i) => t.classList.toggle("focus", i === focus));
+  layoutDoors();
   const s = services[focus];
   if (s) document.documentElement.style.setProperty("--accent", s.accent);
+}
+function setZone(z, quiet = false) {
+  if (zone === z) return;
+  zone = z;
+  document.body.dataset.zone = z;
+  $("st-gameoff").classList.toggle("focus", z === "status");
+  $("legend").innerHTML = z === "status"
+    ? "<b>✕</b> wyłącza tryb gry i wznawia pobieranie. Krzyżak w dół wraca do gier."
+    : "Przytrzymaj <b>PS</b> w grze, żeby wrócić tutaj";
+  if (!quiet) sfx.move();
 }
 function move(dir) {
   if (!services.length) return;
   focus = (focus + dir + services.length) % services.length;   // pętla w poziomie
   sfx.move(); applyFocus();
 }
+function press(el) { el.classList.add("press"); setTimeout(() => el.classList.remove("press"), 140); }
+function showToast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 4000);
+}
+// Ręczne wyłączenie trybu gry: konsola przechodzi w spoczynek, game-mode wznawia torrenty.
+async function gameModeOff() {
+  sfx.confirm(); press($("st-gameoff"));
+  try {
+    const r = await fetch("/api/standby", { method: "POST" });
+    if (!r.ok) throw new Error(r.status);
+    setZone("doors", true);
+    showToast("Tryb gry wyłączony. Pobieranie wróci za kilka sekund.");
+    pollState();
+  } catch (e) {
+    showToast("Nie udało się wyłączyć trybu gry. Spróbuj jeszcze raz.");
+  }
+}
 async function launch() {
   const s = services[focus];
   if (!s || launching) return;
   sfx.confirm();
-  const door = document.querySelector(`.door[data-i="${focus}"]`);
-  door.classList.add("press"); setTimeout(() => door.classList.remove("press"), 150);
+  press(document.querySelector(`.door[data-i="${focus}"]`));
   launching = s.id;
   $("overlay-txt").textContent = `Uruchamiam ${s.name}`;
+  $("overlay-note").textContent = s.launch_note || "";
   $("overlay").hidden = false;
   try {
     const r = await fetch(`/api/launch/${s.id}`, { method: "POST" });
@@ -147,7 +197,7 @@ async function pollState() {
     const view = st.state === "idle" ? "lock" : "home";
     if (document.body.dataset.view !== view) {
       document.body.dataset.view = view;
-      if (view === "lock") { focus = 0; } else { applyFocus(); }
+      if (view === "lock") { focus = 0; setZone("doors", true); applyFocus(); } else { applyFocus(); }
     }
     if (st.state === "home" && prev === "playing") { $("overlay").hidden = true; launching = null; }
     if (st.state !== "playing" && !launching) $("overlay").hidden = true;
@@ -158,7 +208,8 @@ async function pollState() {
     $("st-net").classList.toggle("off", !st.net.ethernet);
     $("st-net-txt").textContent = st.net.ethernet ? "Ethernet" : "Brak sieci";
     const b = st.pad.battery;
-    $("st-pad-txt").textContent = !st.pad.present ? "Brak pada" : b ? `${b.level}%${b.charging ? " ⚡" : ""}` : "Pad";
+    $("st-pad-txt").textContent = !st.pad.present ? "Brak pada" : b ? `${b.level}%` : "Pad";
+    $("st-pad-chg").hidden = !(st.pad.present && b && b.charging);
   } catch (e) { /* demon chwilowo niedostępny */ }
 }
 
@@ -178,10 +229,20 @@ function pollPad() {
     if (view === "lock" && anyNew) { sfx.wake(); fetch("/api/wake", { method: "POST" }); continue; }
     if (view !== "home" || state.state !== "home" || launching) continue;   // w grze UI ignoruje pada
 
-    const now = performance.now(), x = gp.axes[0] || 0;
-    if (justPressed(15) || (x > 0.6 && now - lastMove > 350)) { move(1); lastMove = now; }
-    else if (justPressed(14) || (x < -0.6 && now - lastMove > 350)) { move(-1); lastMove = now; }
-    if (justPressed(0)) launch();
+    // przyciski w układzie „standard”: 0 ✕, 1 ○, 12–15 krzyżak (góra, dół, lewo, prawo)
+    const now = performance.now(), x = gp.axes[0] || 0, y = gp.axes[1] || 0;
+    const stick = (cond) => cond && now - lastMove > 350 && (lastMove = now);
+    const up = justPressed(12) || stick(y < -0.6), down = justPressed(13) || stick(y > 0.6);
+    const right = justPressed(15) || stick(x > 0.6), left = justPressed(14) || stick(x < -0.6);
+    if (zone === "doors") {
+      if (up) setZone("status");
+      else if (right) move(1);
+      else if (left) move(-1);
+      if (justPressed(0)) launch();
+    } else {
+      if (down || justPressed(1)) setZone("doors");
+      else if (justPressed(0)) gameModeOff();
+    }
   }
   requestAnimationFrame(pollPad);
 }
@@ -189,11 +250,18 @@ function pollPad() {
 // klawiatura (diagnostyka)
 addEventListener("keydown", (e) => {
   if (document.body.dataset.view === "lock") { fetch("/api/wake", { method: "POST" }); return; }
-  if (e.key === "ArrowRight") move(1);
-  if (e.key === "ArrowLeft") move(-1);
-  if (e.key === "Enter") launch();
+  if (zone === "doors") {
+    if (e.key === "ArrowUp") setZone("status");
+    if (e.key === "ArrowRight") move(1);
+    if (e.key === "ArrowLeft") move(-1);
+    if (e.key === "Enter") launch();
+  } else {
+    if (e.key === "ArrowDown" || e.key === "Escape") setZone("doors");
+    if (e.key === "Enter") gameModeOff();
+  }
 });
 
+document.body.dataset.zone = zone;
 setInterval(moveStandby, STANDBY_EVERY);
 tickClock(); setInterval(tickClock, 1000);
 loadWeather(); setInterval(loadWeather, 10 * 60 * 1000);

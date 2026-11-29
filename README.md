@@ -12,10 +12,11 @@ One small Dell PC runs my media, automation and file sharing, turns into a cloud
 
 ## What it does
 
-- **Media and files:** Jellyfin with hardware transcoding, qBittorrent, a Samba share for Windows machines, and n8n for automation.
+- **Media and files:** Jellyfin with hardware transcoding, qBittorrent, Samba shares for Windows machines, and n8n for automation.
+- **Self-organizing library:** finished downloads are recognized (Sonarr/Radarr, with Claude for the hard cases) and hard-linked into a clean Jellyfin library while the torrents keep seeding.
 - **TV console:** a controller-only launcher for Amazon Luna and Steam Link on the living-room TV, with a clock and weather screen when idle.
 - **Game mode:** torrents pause automatically while the console is in use and resume when it goes back to standby.
-- **Monitoring:** a Telegram bot answers status commands and sends alerts for temperature, disk, RAM, mounts and containers.
+- **Monitoring:** a Telegram bot answers status commands and sends alerts for temperature, disk, RAM, mounts, containers and key systemd services.
 - **Outage detection:** an external watchdog notices when the whole server or the home internet connection is down.
 - **A private web game:** a Claude-powered detective game, reachable only from my Tailscale network.
 
@@ -26,7 +27,9 @@ The setup grew out of three weak machines (an Acer tablet, a Raspberry Pi and th
 ```mermaid
 graph LR
     subgraph Home["dell-node (Poland)"]
-        Docker[Docker: Jellyfin, qBittorrent,<br/>n8n, Samba]
+        Docker[Docker: Jellyfin, qBittorrent,<br/>n8n, Sonarr, Radarr]
+        Org[media-organizer]
+        Smb[Samba smbd]
         Console[TV console<br/>console-session + kiosk]
         GameMode[game-mode]
         Bot[statusbot]
@@ -41,6 +44,8 @@ graph LR
     GameMode -->|pause / resume| Docker
     Console -->|state| GameMode
     Bot --> TG
+    Org -->|hard links| Docker
+    Org --> TG
     GameMode --> TG
     Home -->|SSH check-in every 5 min| VPS
     VPS -->|alarm if silent > 10 min| TG
@@ -57,8 +62,11 @@ graph LR
 | Docker | Jellyfin | Media server with Intel Quick Sync hardware transcoding (`/dev/dri`) |
 | Docker | qBittorrent | Downloads to the HDD, Telegram message when a download finishes |
 | Docker | n8n | Workflow automation on an isolated `backend` network |
-| Docker | Samba | `/mnt/data` share for Windows clients |
+| Docker | Sonarr, Radarr | Recognition and naming only for the media organizer (no indexers, they never download) |
 | systemd | statusbot | Telegram bot: `/status /temp /cpu /ram /dyski /gpu /docker /alerty /gra` plus threshold alerts |
+| systemd | media-organizer | Imports finished torrents into the Jellyfin library as hard links (Sonarr/Radarr + Claude) |
+| systemd | smbd | Native Samba: read-write data share and a read-only view of the whole filesystem, LAN and tailnet only |
+| systemd | deck-status | Read-only JSON status endpoint (LAN, token) for a home-screen widget on an old phone |
 | systemd | console-session | TV console: standby clock, home screen, session lifecycle for Luna and Steam Link |
 | systemd | luna-kiosk | sway + Chrome kiosk on HDMI that renders the console UI |
 | systemd | game-mode | Pauses all torrents while the console is in use |
@@ -79,7 +87,8 @@ There is no dashboard to watch. Information comes to my phone, and changes go th
 | Event | Source | Example |
 |---|---|---|
 | On-demand status | `statusbot` | `/status`, `/temp`, `/ram`, `/dyski`, `/docker`, `/gra` |
-| Hardware and service alerts | `statusbot` | CPU ≥ 80 °C, disk ≥ 90 %, low RAM, `/mnt/data` unmounted, container down, then a message when it clears |
+| Hardware and service alerts | `statusbot` | CPU ≥ 80 °C, disk ≥ 90 %, low RAM, `/mnt/data` unmounted, container or systemd service (Samba, media-organizer, Tailscale) down, then a message when it clears |
+| Library import | `media-organizer` | *3 imported → Silent Night (2026)*, or a list of files to review |
 | Server down | watchdog on the VPS | *Dell is OFFLINE*: no check-in for 10 minutes |
 | Download finished | qBittorrent → `notify.sh` | *Download finished → name* |
 | Game mode | `game-mode` | Torrents paused, then resumed after N minutes |
@@ -171,31 +180,50 @@ Stopping torrents completely, rather than throttling them, was a deliberate choi
 ### 5. Storage reliability
 
 - **Mount race:** the HDD is mounted with `nofail`, which sometimes left an empty `/mnt/data` if the disk was slow at boot. A systemd drop-in (`RequiresMountsFor=/mnt/data`) makes `docker.service` wait for the disk.
-- **Ownership changes:** the `dperson/samba` image maps its internal user to a host UID/GID that changes ownership on the share. A `chown` cron job every 5 minutes corrects it, and Samba never exposes home or config directories.
+- **Ownership changes (solved):** the `dperson/samba` image mapped its internal user to a host UID/GID that changed ownership on the share and once locked me out of SSH. Samba now runs natively on the host as the real user, so the remapping can't happen; the old `chown` cron job stays as a safety net. `smbd` restarts itself on failure and waits for the data disk.
+- **Windows drives dropping after sleep:** the mapped drives were saved without a user name, so on reconnect Windows tried the Microsoft account (PIN sign-in, no password to offer) and failed locally — a packet capture on the server showed nothing ever arrived. The drives are now mapped with an explicit user and a stored credential, and a Task Scheduler job ([`windows-client/dell-dyski.ps1`](windows-client/dell-dyski.ps1)) reconnects them on logon, wake and network change. Verified by killing the client's Samba session on the server.
+
+### 6. A media library without touching the torrents
+
+Torrents must keep seeding from their original folders and names, but Jellyfin needs a clean `Series/Season 1/` layout.
+
+- `media-organizer` (Python, standard library) watches qBittorrent for finished downloads and asks Sonarr/Radarr to import them with hard links: one copy on disk, two names.
+- When Sonarr/Radarr can't parse a name (Polish release titles, collections), Claude Haiku identifies it. A wrong guess once sent three episodes of a brand-new show into three unrelated series; the fix was to search the TVDB catalog with the title taken from the file name first (it knows local titles) and let Claude only *choose* from those results, sending anything uncertain to manual review instead.
+- Sonarr reports an import as successful even when it couldn't write the file, so the organizer verifies `hasFile` after every import and retries or alerts otherwise.
 
 ## Current status
 
-All services listed above run on the Dell, and every alert and status message arrives on Telegram. Two problems remain open and are documented above: the Samba ownership workaround and Bluetooth for the controller.
+All services listed above run on the Dell, and every alert and status message arrives on Telegram. One problem remains open and is documented above: Bluetooth for the controller.
 
 ## Who did what
 
 I don't write the code myself. I decide what the system should do, direct Claude Code, and test and accept every change.
 
 - **Me:** set the goals, hardware limits and priorities for each service; did the physical setup (nodes, disks, TV and HDMI link, controller); made the design calls, such as stopping torrents completely during gaming instead of throttling them; tested and accepted every deployment.
-- **Claude Code:** wrote the Docker Compose files, the Telegram bot, the game-mode service, the console and kiosk, and the DS4 pairing tool; found the root causes of issues such as the 4K@24 Hz HDMI limit, the missing HID SDP record and the Samba UID mapping.
+- **Claude Code:** wrote the Docker Compose files, the Telegram bot, the game-mode service, the console and kiosk, the media organizer and the DS4 pairing tool; found the root causes of issues such as the 4K@24 Hz HDMI limit, the missing HID SDP record, the Samba UID mapping and the Windows drive reconnect failure.
 
 ## Repository structure
 
 ```text
 ├── dell-node/
-│   ├── docker-compose.yml        # Jellyfin, qBittorrent, n8n, Samba (secrets via ${VARS})
+│   ├── docker-compose.yml        # Jellyfin, qBittorrent, n8n, Sonarr, Radarr (secrets via ${VARS})
 │   ├── .env.example              # Template for .env (never committed)
 │   ├── notify.sh                 # qBittorrent "download finished" → Telegram
 │   ├── scripts/
 │   │   ├── puk_puk.sh            # Check-in to the external watchdog (cron, every 5 min)
 │   │   └── crontab.txt           # Cron jobs (check-in + Samba ownership fix)
 │   ├── systemd/
-│   │   └── docker-wait-for-data-disk.conf  # docker.service waits for /mnt/data
+│   │   ├── docker-wait-for-data-disk.conf  # docker.service waits for /mnt/data
+│   │   └── smbd-restart.conf     # smbd: restart on failure, wait for /mnt/data
+│   ├── samba/
+│   │   └── smb.conf              # Native Samba: data share (rw) + whole filesystem (ro)
+│   ├── media-organizer/
+│   │   ├── media_organizer.py    # Finished torrents → hard-linked Jellyfin library (Sonarr/Radarr + Claude)
+│   │   └── media-organizer.service
+│   ├── deck-status/
+│   │   ├── deck_status.py        # Read-only JSON status for a phone widget (LAN, token)
+│   │   ├── deck-status.service
+│   │   └── deck-status.env.example
 │   ├── statusbot/
 │   │   ├── statusbot.py          # Telegram status bot + alerts
 │   │   ├── statusbot.service
@@ -223,6 +251,9 @@ I don't write the code myself. I decide what the system should do, direct Claude
 │   └── panny/
 │       └── panny.service         # Sandboxed unit for the game (code lives in its own project)
 │
+├── windows-client/
+│   └── dell-dyski.ps1            # Reconnects the mapped Samba drives (Task Scheduler: logon, wake, network)
+│
 ├── vps-finland/
 │   └── watchdog/
 │       ├── check_home.sh         # Dead man's switch (cron, every 5 min)
@@ -242,6 +273,8 @@ The first version ran on an Acer Switch 10 (Intel Atom, 2 GB RAM) and a Raspberr
 | Area | Tools |
 |---|---|
 | Containers | Docker, Docker Compose |
+| Media | Jellyfin, qBittorrent, Sonarr, Radarr (hard-link imports) |
+| File sharing | Samba (native), PowerShell + Task Scheduler on Windows clients |
 | Operating systems | Ubuntu Server 24.04 (x86), Alpine Linux (VPS) |
 | Scripts and services | Python (standard library only), Bash, systemd, udev, n8n |
 | Graphics without a desktop | sway (wlroots), Google Chrome (Ozone/Wayland, VAAPI), PipeWire/WirePlumber |
@@ -253,7 +286,7 @@ The first version ran on an Acer Switch 10 (Intel Atom, 2 GB RAM) and a Raspberr
 
 ## Security and privacy
 
-- Secrets come from environment variables (`${SAMBA_PASSWORD}`, `${TELEGRAM_BOT_TOKEN}` …) or local `*.env` files. Only `*.env.example` templates are committed, and `.gitignore` blocks real `.env` files.
+- Secrets come from environment variables (`${N8N_ENCRYPTION_KEY}`, `${TELEGRAM_BOT_TOKEN}` …) or local `*.env` files. Only `*.env.example` templates are committed, and `.gitignore` blocks real `.env` files.
 - Private but non-secret values (hostnames, ports, internal IPs) are replaced with placeholders like `[FROG_HOST]` or `[DELL_LAN_IP]`.
 - On the server, `.env` files have `chmod 600` and never leave the host.
 - The kiosk runs as an unprivileged user without Docker access. Chrome's DevTools port listens only on `127.0.0.1` and is reached through an SSH tunnel.

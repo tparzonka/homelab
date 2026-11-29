@@ -1,6 +1,6 @@
 [Unit]
-Description=Tryb gry: pad PS4 polaczony => qBittorrent wstrzymany
-After=network-online.target docker.service bluetooth.service
+Description=Tryb gry: konsola na TV w uzyciu => qBittorrent wstrzymany
+After=network-online.target docker.service console-session.service
 Wants=network-online.target
 
 [Service]

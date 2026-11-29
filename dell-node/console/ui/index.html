@@ -22,6 +22,7 @@
       </div>
     </div>
     <div class="lock-hint">Naciśnij dowolny przycisk na padzie</div>
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
   </main>
 
   <!-- EKRAN GŁÓWNY -->
@@ -29,19 +30,22 @@
     <section class="doors" id="tiles"></section>
 
     <header class="status">
-      <span id="st-pad"><svg viewBox="0 0 24 24"><path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.3 1.9L14.5 14h-5l-1.2 1.9A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/></svg><span id="st-pad-txt">—</span></span>
+      <button class="st-btn" id="st-gameoff" type="button" tabindex="-1">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>Wyłącz tryb gry
+      </button>
+      <span id="st-pad"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.3 1.9L14.5 14h-5l-1.2 1.9A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/></svg><span id="st-pad-txt">—</span><svg class="chg" id="st-pad-chg" viewBox="0 0 24 24" aria-label="ładuje się" hidden><path d="M13 3 6 13.5h5.5L10.5 21 18 10.5h-5.5z"/></svg></span>
       <span id="st-net"><span id="st-net-txt">Ethernet</span></span>
       <span id="st-time" class="time">--:--</span>
     </header>
 
-    <footer class="legend">Przytrzymaj <b>PS</b> w grze, żeby wrócić tutaj</footer>
+    <footer class="legend" id="legend">Przytrzymaj <b>PS</b> w grze, żeby wrócić tutaj</footer>
   </main>
 
   <!-- Uruchamianie / w grze -->
-  <div id="overlay" hidden>
-    <div class="spinner"></div>
+  <div id="overlay" role="status" aria-live="polite" aria-busy="true" hidden>
+    <div class="spinner" aria-hidden="true"></div>
     <div id="overlay-txt">Uruchamianie…</div>
-    <div class="overlay-sub">Przytrzymaj PS przez 2 s, by wrócić do ekranu głównego</div>
+    <div class="overlay-sub"><span id="overlay-note"></span>W grze przytrzymaj PS przez 2 s, żeby wrócić tutaj.</div>
   </div>
 
   <script src="app.js"></script>

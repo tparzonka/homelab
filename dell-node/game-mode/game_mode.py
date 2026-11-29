@@ -1,34 +1,44 @@
 #!/usr/bin/env python3
 """Tryb gry: gdy konsola jest w użyciu (ekran główny lub gra), qBittorrent stoi.
 
-Wejście w tryb gry: zapamiętuje aktywne torrenty (pobierane i seedowane)
-w STATE_FILE i zatrzymuje je. Wyjście: wznawia tylko zapamiętane.
-Stan jest na dysku, więc restart serwera w trakcie gry niczego nie gubi.
-Tylko biblioteka standardowa. Telegram: TOKEN/CHAT_ID ze statusbot.env.
+Wejście w tryb gry: torrenty, które działają (filtr qBittorrenta „running”), dostają tag
+TAG (i TAG_FORCED, jeśli były wymuszone) i dopiero potem są zatrzymywane. Wyjście: wznawiane
+są tylko otagowane, tagi są zdejmowane. Znacznik żyje w samym qBittorrencie, więc awaria,
+timeout czy uszkodzony plik nie gubią informacji, co wznowić; ręcznie zatrzymane torrenty
+nigdy nie dostają tagu.
+
+STATE_FILE służy tylko do raportowania (/gra w statusbocie). Tylko biblioteka standardowa.
+Telegram: TOKEN/CHAT_ID ze statusbot.env.
 """
 import json
 import os
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
 # --- KONFIGURACJA ---
-QBIT = "http://[DELL_LAN_IP]:8085/api/v2/"   # adres LAN (whitelista qBita); 127.0.0.1 dostaje 403
+QBIT = "http://[DELL_LAN_IP]:8085/api/v2/"   # adres LAN jest na whiteliście qBita (127.0.0.1 -> 403)
 STATE_FILE = "/var/lib/game-mode/state.json"
 ENV_FILE = "/home/tomek/master-lab/statusbot/statusbot.env"
+CONSOLE_STATE = "/run/console/state.json"     # pisany przez console-session (idle/home/playing)
 INTERVAL = 5               # co ile sekund sprawdzać stan konsoli
-CONSOLE_STATE = "/run/console/state.json"   # pisany przez console-session (idle/home/playing)
-
-ACTIVE_STATES = {
-    "downloading", "stalledDL", "metaDL", "forcedMetaDL", "forcedDL", "queuedDL",
-    "uploading", "stalledUP", "forcedUP", "queuedUP",
-    "checkingDL", "checkingUP", "checkingResumeData", "moving",
-}
-FORCED_STATES = {"forcedDL", "forcedUP", "forcedMetaDL"}
+UNKNOWN_GRACE = 60         # tyle sekund brak/nieczytelny stan konsoli nie zmienia trybu gry
+TAG = "game-mode"
+TAG_FORCED = "game-mode-forced"
 
 
 def log(msg):
     print(msg, flush=True)
+
+
+def default_state():
+    return {"gaming": False, "count": 0, "since": None}
+
+
+# --- TELEGRAM (w tle: awaria DNS/Telegrama nie może blokować pętli) ---
+_env = {}
 
 
 def load_env():
@@ -41,31 +51,37 @@ def load_env():
                     k, v = line.split("=", 1)
                     env[k.strip()] = v.strip().strip('"').strip("'")
     except OSError as e:
-        log(f"brak {ENV_FILE}: {e} — powiadomienia wyłączone")
+        log(f"brak {ENV_FILE}: {e} — powiadomienie pominięte")
     return env
 
 
-ENV = load_env()
-
-
-def telegram(text):
-    if "TOKEN" not in ENV:
+def _send(text):
+    global _env
+    if not ("TOKEN" in _env and "CHAT_ID" in _env):
+        _env = load_env()   # ponów odczyt: plik mógł być chwilowo nieczytelny (błąd właściciela z Samby)
+    if not ("TOKEN" in _env and "CHAT_ID" in _env):
         return
-    data = urllib.parse.urlencode({"chat_id": ENV["CHAT_ID"], "text": text, "parse_mode": "HTML"}).encode()
+    data = urllib.parse.urlencode({"chat_id": _env["CHAT_ID"], "text": text, "parse_mode": "HTML"}).encode()
     try:
-        urllib.request.urlopen(f"https://api.telegram.org/bot{ENV['TOKEN']}/sendMessage", data=data, timeout=15)
+        urllib.request.urlopen(f"https://api.telegram.org/bot{_env['TOKEN']}/sendMessage", data=data, timeout=15)
     except Exception as e:
         log(f"telegram failed: {e}")
 
 
+def telegram(text):
+    threading.Thread(target=_send, args=(text,), daemon=True).start()
+
+
 # --- KONSOLA ---
 def console_active():
-    """Czy konsola jest w użyciu (ekran główny albo gra) — stan z console-session."""
+    """True/False wg console-session; None, gdy stanu nie da się odczytać (np. restart demona)."""
     try:
         with open(CONSOLE_STATE) as f:
-            return json.load(f).get("state", "idle") != "idle"
-    except (OSError, ValueError):
-        return False
+            data = json.load(f)
+        return data.get("state", "idle") != "idle"
+    except (OSError, ValueError, AttributeError) as e:
+        log(f"stan konsoli nieczytelny: {e}")
+        return None
 
 
 # --- QBITTORRENT ---
@@ -76,68 +92,110 @@ def qbit(path, params=None):
     return json.loads(body) if body[:1] in (b"[", b"{") else body
 
 
-def stop_active():
-    torrents = qbit("torrents/info")
-    active = [t for t in torrents if t["state"] in ACTIVE_STATES]
-    hashes = [t["hash"] for t in active]
-    forced = [t["hash"] for t in active if t["state"] in FORCED_STATES]
-    if hashes:
-        qbit("torrents/stop", {"hashes": "|".join(hashes)})
-    return hashes, forced
+def qbit_switch(action, hashes):
+    """torrents/stop|start (API v5) z powrotem do pause|resume dla qBittorrenta 4.x."""
+    legacy = {"stop": "pause", "start": "resume"}[action]
+    try:
+        qbit(f"torrents/{action}", {"hashes": hashes})
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        qbit(f"torrents/{legacy}", {"hashes": hashes})
 
 
-def start_saved(hashes, forced):
-    if hashes:
-        qbit("torrents/start", {"hashes": "|".join(hashes)})
+def stop_running():
+    """Otaguj działające torrenty, potem je zatrzymaj. Zwraca liczbę zatrzymanych."""
+    running = qbit("torrents/info?filter=running")
+    hashes = [t["hash"] for t in running]
+    if not hashes:
+        return 0
+    forced = [t["hash"] for t in running if t.get("force_start")]
+    qbit("torrents/addTags", {"hashes": "|".join(hashes), "tags": TAG})   # najpierw znacznik…
+    if forced:
+        qbit("torrents/addTags", {"hashes": "|".join(forced), "tags": TAG_FORCED})
+    qbit_switch("stop", "|".join(hashes))                                # …potem zatrzymanie
+    return len(hashes)
+
+
+def start_tagged():
+    """Wznów otagowane torrenty (wymuszone znów jako wymuszone) i zdejmij tagi. Zwraca liczbę."""
+    tagged = qbit(f"torrents/info?tag={urllib.parse.quote(TAG)}")
+    hashes = [t["hash"] for t in tagged]
+    if not hashes:
+        return 0
+    joined = "|".join(hashes)
+    qbit_switch("start", joined)
+    forced = [t["hash"] for t in tagged if TAG_FORCED in (t.get("tags") or "").split(", ")]
     if forced:
         qbit("torrents/setForceStart", {"hashes": "|".join(forced), "value": "true"})
+    qbit("torrents/removeTags", {"hashes": joined, "tags": f"{TAG},{TAG_FORCED}"})
+    return len(hashes)
 
 
-# --- STAN ---
+# --- STAN (raport dla /gra) ---
 def load_state():
+    state = default_state()
     try:
         with open(STATE_FILE) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {"gaming": False, "hashes": [], "forced": [], "since": None}
+            data = json.load(f)
+        if isinstance(data, dict):
+            state.update({k: data[k] for k in state if k in data})
+    except (OSError, ValueError) as e:
+        log(f"stan trybu gry nieczytelny ({e}) — start od domyślnego")
+    return state
 
 
 def save_state(state):
     tmp = STATE_FILE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(state, f)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, STATE_FILE)
+
+
+def minutes_since(ts):
+    return max(0, (int(time.time()) - (ts or int(time.time()))) // 60)
 
 
 def main():
     state = load_state()
-    save_state(state)
+    unknown_since = None
     log(f"start, tryb gry={'tak' if state['gaming'] else 'nie'}")
     while True:
-        pad = console_active()
         try:
-            if pad and not state["gaming"]:
-                hashes, forced = stop_active()
-                state = {"gaming": True, "hashes": hashes, "forced": forced, "since": int(time.time())}
-                save_state(state)
-                log(f"tryb gry ON, zatrzymano {len(hashes)} torrentów")
-                telegram(f"🎮 <b>Tryb gry</b>: konsola włączona, wstrzymano torrenty: {len(hashes)}")
-            elif pad and state["gaming"]:
-                # torrenty dodane/wznowione w trakcie gry (np. przez n8n) też stają
-                hashes, forced = stop_active()
-                if hashes:
-                    state["hashes"] = sorted(set(state["hashes"]) | set(hashes))
-                    state["forced"] = sorted(set(state["forced"]) | set(forced))
+            console_on = console_active()
+            if console_on is None:
+                unknown_since = unknown_since or time.monotonic()
+                if time.monotonic() - unknown_since < UNKNOWN_GRACE:
+                    console_on = state["gaming"]           # chwilowy brak stanu: nic nie zmieniaj
+                else:
+                    console_on = False
+                    log(f"stan konsoli nieznany od {UNKNOWN_GRACE}s — traktuję jako wyłączoną")
+            else:
+                unknown_since = None
+
+            if console_on:
+                n = stop_running()   # przy wejściu i co obieg (torrenty dodane w trakcie gry, np. przez n8n)
+                if not state["gaming"]:
+                    state = {"gaming": True, "count": n, "since": int(time.time())}
                     save_state(state)
-                    log(f"w trakcie gry zatrzymano kolejne {len(hashes)}")
-            elif not pad and state["gaming"]:
-                start_saved(state["hashes"], state["forced"])
-                n = len(state["hashes"])
-                mins = (int(time.time()) - (state["since"] or int(time.time()))) // 60
-                state = {"gaming": False, "hashes": [], "forced": [], "since": None}
-                save_state(state)
-                log(f"tryb gry OFF po {mins} min, wznowiono {n} torrentów")
-                telegram(f"⬇️ <b>Koniec gry</b> ({mins} min): wznowiono torrenty: {n}")
+                    log(f"tryb gry ON, zatrzymano {n} torrentów")
+                    telegram(f"🎮 <b>Tryb gry</b>: konsola włączona, wstrzymano torrenty: {n}")
+                elif n:
+                    state["count"] += n
+                    save_state(state)
+                    log(f"w trakcie gry zatrzymano kolejne {n}")
+            else:
+                n = start_tagged()   # także sprzątanie po awarii: otagowane torrenty przy wyłączonej konsoli
+                if state["gaming"] or n:
+                    mins = minutes_since(state["since"])
+                    was_gaming = state["gaming"]
+                    state = default_state()
+                    save_state(state)
+                    log(f"tryb gry OFF po {mins} min, wznowiono {n} torrentów")
+                    if was_gaming:
+                        telegram(f"⬇️ <b>Koniec gry</b> ({mins} min): wznowiono torrenty: {n}")
         except Exception as e:
             # qBit niedostępny itp. — stan się nie zmienia, ponowna próba w następnej pętli
             log(f"błąd: {e}")

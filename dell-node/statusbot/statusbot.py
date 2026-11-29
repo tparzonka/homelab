@@ -20,7 +20,10 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.path.join(BASE, "statusbot.env")
 
 DISKS = {"/": "System", "/mnt/data": "Magazyn"}
-CONTAINERS = ["jellyfin", "qbittorrent", "n8n_master", "samba_master"]
+CONTAINERS = ["jellyfin", "qbittorrent", "n8n_master"]
+# usługi systemowe (nie kontenery): Samba działa natywnie od 2026-10-23, media-organizer od 2026-10-23
+SERVICES = {"smbd": "Samba (dyski Y:/Z: w Windowsie)", "media-organizer": "media-organizer (biblioteka Jellyfin)",
+            "tailscaled": "Tailscale"}
 
 ALERT_INTERVAL = 60        # co ile sekund sprawdzać
 TEMP_ALERT = 80            # °C - alarm (CPU package)
@@ -285,9 +288,10 @@ def fmt_game():
         return "<b>🎮 Tryb gry</b>\nBrak danych (game-mode.service nie działa?)"
     if not st.get("gaming"):
         return "<b>🎮 Tryb gry</b>\n⚪ Wyłączony — torrenty działają normalnie"
-    mins = (int(time.time()) - (st.get("since") or int(time.time()))) // 60
+    mins = max(0, (int(time.time()) - (st.get("since") or int(time.time()))) // 60)
     return (f"<b>🎮 Tryb gry</b>\n🟢 Włączony od {mins} min\n"
-            f"Wstrzymane torrenty: {len(st.get('hashes', []))} (wrócą po wyłączeniu pada)")
+            f"Wstrzymane torrenty: {st.get('count', 0)} (wrócą, gdy konsola przejdzie w spoczynek: "
+            f"15 min bez pada albo „Wyłącz tryb gry” na ekranie głównym)")
 
 
 def fmt_alerts():
@@ -306,7 +310,7 @@ HELP = ("<b>🤖 Komendy</b>\n"
         "/status — wszystko naraz\n/temp — temperatury i wentylator\n"
         "/cpu — obciążenie procesora\n/ram — pamięć\n/dyski — zajętość dysków\n"
         "/gpu — obciążenie iGPU\n/docker — kontenery\n/alerty — stan alertów i progi\n"
-        "/gra — tryb gry (pad PS4 = torrenty wstrzymane)")
+        "/gra — tryb gry (konsola w użyciu = torrenty wstrzymane)")
 
 COMMANDS = {
     "/status": fmt_status, "/temp": fmt_temp, "/cpu": fmt_cpu, "/ram": fmt_ram,
@@ -351,7 +355,7 @@ def check_alerts():
             mounted = os.path.ismount(path)
             set_alert(f"{path} mount", not mounted,
                       f"🔴 {path} ({name}) NIE jest zamontowany!\n"
-                      f"Napraw: <code>sudo mount -a</code> + restart jellyfin/qbittorrent/samba",
+                      f"Napraw: <code>sudo mount -a</code> + restart jellyfin/qbittorrent i <code>sudo systemctl restart smbd</code>",
                       f"{path} ponownie zamontowany")
             if not mounted:
                 continue
@@ -378,6 +382,19 @@ def check_alerts():
             set_alert(f"kontener {name}", down,
                       f"🐳 Kontener <b>{name}</b> nie działa: {html.escape(status)}",
                       f"Kontener {name} znowu działa")
+
+    # Usługi systemowe
+    for unit, label in SERVICES.items():
+        try:
+            state = subprocess.run(["systemctl", "is-active", unit], capture_output=True,
+                                   text=True, timeout=10).stdout.strip() or "?"
+        except Exception as e:
+            state = f"błąd: {e}"
+        down = counted(f"s:{unit}", state != "active", CONTAINER_STRIKES)
+        set_alert(f"usługa {unit}", down,
+                  f"⚙️ Usługa <b>{html.escape(label)}</b> nie działa ({html.escape(state)})\n"
+                  f"Napraw: <code>sudo systemctl restart {unit}</code>",
+                  f"Usługa {label} znowu działa")
 
 
 def alert_loop():
